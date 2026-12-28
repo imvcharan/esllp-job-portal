@@ -50,6 +50,7 @@ test("admin approval activates a valid job, notifies once, and records the reaso
 
   assert.equal(job.isActive, true);
   assert.equal(job.moderationStatus, "approved");
+  assert.ok(job.publishedAt instanceof Date);
   assert.deepEqual(result.notificationDelivery, { queued: 3, failed: 0 });
   assert.equal(audits[0].action, "job.moderation_approved");
   assert.equal(
@@ -75,6 +76,7 @@ test("rejection disables a job without notifying candidates", async () => {
 
   assert.equal(job.isActive, false);
   assert.equal(job.moderationStatus, "rejected");
+  assert.equal(job.publishedAt, undefined);
   assert.equal(result.notificationDelivery, undefined);
   assert.equal(audits[0].action, "job.moderation_rejected");
 });

@@ -2,8 +2,11 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
 
+const publicAssets = () =>
+  `${readFileSync("public/index.html", "utf8")}\n${readFileSync("public/app.js", "utf8")}`;
+
 test("auth action requests omit the reCAPTCHA widget's hidden response field", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(
     html,
@@ -12,7 +15,7 @@ test("auth action requests omit the reCAPTCHA widget's hidden response field", (
 });
 
 test("successful email resend shows an inbox confirmation and lets the user retry", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /<h2>Check your inbox<\/h2>/);
   assert.match(html, /fresh link is on its way to <strong>\$\{escapeHtml\(email\)\}<\/strong>/);
@@ -24,7 +27,7 @@ test("successful email resend shows an inbox confirmation and lets the user retr
 });
 
 test("email verification offers a resend path when a link is unusable", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(
     html,
@@ -33,7 +36,7 @@ test("email verification offers a resend path when a link is unusable", () => {
 });
 
 test("verification progress makes the email-first order and SMS delivery state explicit", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /Step 1 of 2: Verify your email/);
   assert.match(html, /Step 2 of 2: Verify your mobile/);
@@ -46,7 +49,7 @@ test("verification progress makes the email-first order and SMS delivery state e
 });
 
 test("candidate verification makes phone OTP optional and keeps the sign-in action available", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /authParams\.get\("phoneRequired"\) !== "0"/);
   assert.match(html, /emailVerified && \(phoneVerified \|\| !phoneVerificationRequired\)/);
@@ -57,7 +60,7 @@ test("candidate verification makes phone OTP optional and keeps the sign-in acti
 });
 
 test("email-link confirmation does not add another CAPTCHA challenge", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(
     html,
@@ -67,7 +70,7 @@ test("email-link confirmation does not add another CAPTCHA challenge", () => {
 });
 
 test("sign-in resumes at the server-reported verification step", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /if \(payload\.verificationRequired\)/);
   assert.match(

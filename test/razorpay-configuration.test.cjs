@@ -11,6 +11,7 @@ test("Razorpay settings encrypt secrets, mask them in admin views, and honor dis
     apiSecret: process.env.RAZORPAY_KEY_SECRET,
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
   };
+  let inTransaction = false;
   process.env.RAZORPAY_CONFIG_ENCRYPTION_KEY =
     "test-encryption-key-with-at-least-32-characters";
   delete process.env.RAZORPAY_KEY_ID;
@@ -23,13 +24,26 @@ test("Razorpay settings encrypt secrets, mask them in admin views, and honor dis
     findOneBy: async () => storedConfiguration ?? null,
     create: (value) => ({ ...value }),
     save: async (value) => {
+      assert.equal(inTransaction, true);
       storedConfiguration = { ...value };
       return storedConfiguration;
     },
   };
+  const dataSource = {
+    transaction: async (callback) => {
+      inTransaction = true;
+      try {
+        return await callback({ getRepository: () => configurations });
+      } finally {
+        inTransaction = false;
+      }
+    },
+  };
   const service = new RazorpayConfigurationService(configurations, {
-    record: async () => undefined,
-  });
+    record: async () => {
+      assert.equal(inTransaction, true);
+    },
+  }, dataSource);
 
   try {
     await service.update(
@@ -120,6 +134,91 @@ test("Razorpay settings encrypt secrets, mask them in admin views, and honor dis
       ["RAZORPAY_KEY_ID", previousEnvironment.keyId],
       ["RAZORPAY_KEY_SECRET", previousEnvironment.apiSecret],
       ["RAZORPAY_WEBHOOK_SECRET", previousEnvironment.webhookSecret],
+    ]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test("employer plan validation checks provider cadence, currency, and configured price", async () => {
+  const previousEnvironment = {
+    keyId: process.env.RAZORPAY_KEY_ID,
+    apiSecret: process.env.RAZORPAY_KEY_SECRET,
+  };
+  const previousFetch = global.fetch;
+  process.env.RAZORPAY_KEY_ID = "rzp_test_key";
+  process.env.RAZORPAY_KEY_SECRET = "test-secret";
+  const configuration = {
+    id: 1,
+    enabled: true,
+    keyId: null,
+    apiSecretEncrypted: null,
+    webhookSecretEncrypted: null,
+    starterPlanId: "plan_starter",
+    starterAmountPaise: 10000,
+    starterActiveJobs: 5,
+    starterSeats: 3,
+    starterResumeCredits: 0,
+    growthPlanId: "plan_growth",
+    growthAmountPaise: 20000,
+    growthActiveJobs: 25,
+    growthSeats: 10,
+    growthResumeCredits: 25,
+    businessPlanId: null,
+    businessAmountPaise: null,
+    businessActiveJobs: 75,
+    businessSeats: 25,
+    businessResumeCredits: 100,
+    enterprisePlanId: null,
+    enterpriseAmountPaise: null,
+    enterpriseActiveJobs: 1000,
+    enterpriseSeats: 100,
+    enterpriseResumeCredits: 500,
+    pastDueGraceDays: 7,
+  };
+  const service = new RazorpayConfigurationService(
+    {
+      findOne: async () => configuration,
+      findOneBy: async () => configuration,
+    },
+    { record: async () => undefined },
+    { transaction: async (callback) => callback({}) },
+  );
+
+  try {
+    global.fetch = async (url) => {
+      const planId = url.split("/").pop();
+      return new Response(
+        JSON.stringify({
+          id: planId,
+          currency: "INR",
+          period: "monthly",
+          interval: 1,
+          amount: planId === "plan_growth" ? 19900 : 10000,
+        }),
+        { status: 200 },
+      );
+    };
+
+    const result = await service.validateEmployerPlans();
+
+    assert.equal(result.valid, false);
+    assert.deepEqual(
+      result.plans.map(({ key, valid }) => [key, valid]),
+      [
+        ["starter", true],
+        ["growth", false],
+        ["business", false],
+        ["enterprise", false],
+      ],
+    );
+    assert.match(result.plans[1].error, /does not match/);
+  } finally {
+    global.fetch = previousFetch;
+    for (const [name, value] of [
+      ["RAZORPAY_KEY_ID", previousEnvironment.keyId],
+      ["RAZORPAY_KEY_SECRET", previousEnvironment.apiSecret],
     ]) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;

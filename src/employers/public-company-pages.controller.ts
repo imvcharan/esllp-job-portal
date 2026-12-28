@@ -1,22 +1,19 @@
 import {
+  BadRequestException,
   Controller,
+  DefaultValuePipe,
   Get,
+  Header,
   NotFoundException,
   Param,
   ParseIntPipe,
+  Query,
   Res,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import { InjectRepository } from "@nestjs/typeorm";
 import { Response } from "express";
-import { Repository } from "typeorm";
 import { EmployerOrganization } from "./organization.entity";
-import {
-  EmployerOrganizationMember,
-  OrganizationMemberRole,
-} from "./organization-member.entity";
-import { Job } from "../jobs/job.entity";
-import { EmployerApprovalStatus } from "../users/user.entity";
+import { PublicCompanyDirectoryService } from "../jobs/public-company-directory.service";
 
 const escapeHtml = (value: string): string =>
   value.replace(/[&<>"']/g, (character) => {
@@ -56,89 +53,179 @@ const publicOrigin = (): string => {
 @Controller("companies")
 export class PublicCompanyPagesController {
   constructor(
-    @InjectRepository(EmployerOrganization)
-    private readonly organizations: Repository<EmployerOrganization>,
-    @InjectRepository(EmployerOrganizationMember)
-    private readonly members: Repository<EmployerOrganizationMember>,
-    @InjectRepository(Job)
-    private readonly jobs: Repository<Job>,
+    private readonly directory: PublicCompanyDirectoryService,
   ) {}
 
-  @Get(":slug")
-  async bySlug(@Param("slug") slug: string, @Res() response: Response) {
-    const organization = await this.organizations.findOneBy({ slug });
-    if (!organization)
-      throw new NotFoundException("Company page was not found.");
-    return this.render(organization, response);
+  @Get()
+  async directoryPage(
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.assertPositivePage(page);
+    const result = await this.directory.list(page, 12);
+    const pageCount = Math.max(1, Math.ceil(result.total / result.limit));
+    if (page > pageCount) {
+      throw new NotFoundException("This company directory page was not found.");
+    }
+
+    const origin = publicOrigin();
+    const canonical = `${origin}/companies${page > 1 ? `?page=${page}` : ""}`;
+    const cards = result.items.length
+      ? result.items
+          .map(
+            (company) =>
+              `<a class="public-card" href="/companies/${encodeURIComponent(company.slug)}"><span class="public-company-mark" aria-hidden="true">${escapeHtml(company.name.trim().charAt(0) || "?")}</span><h2>${escapeHtml(company.name)}</h2>${company.verificationStatus === "verified" ? '<span class="public-badge">Company verified</span>' : ""}<p class="public-muted">${escapeHtml(company.industry || "Hiring team")}</p><p>${company.openJobCount} current role${company.openJobCount === 1 ? "" : "s"}</p></a>`,
+          )
+          .join("")
+      : '<p class="public-muted">There are no approved hiring companies with current published roles yet.</p>';
+    const pagination = this.pagination(
+      page,
+      pageCount,
+      (targetPage) => `/companies${targetPage > 1 ? `?page=${targetPage}` : ""}`,
+    );
+
+    response
+      .type("html")
+      .set("Cache-Control", "public, max-age=60, stale-while-revalidate=120")
+      .send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Companies hiring now | esllp</title><meta name="description" content="Explore approved hiring companies and their current published job openings on esllp.">${result.total ? "" : '<meta name="robots" content="noindex,follow">'}<link rel="canonical" href="${escapeHtml(canonical)}"><link rel="stylesheet" href="/public-pages.css"></head>
+<body><a class="public-skip-link" href="#main-content">Skip to main content</a><header class="public-header"><nav class="public-nav" aria-label="Main navigation"><a class="public-brand" href="/">esllp</a><div class="public-nav-links"><a href="/search">Find a job</a><a href="/companies" aria-current="page">Companies</a><a href="/for-employers">For employers</a><a href="/sign-in">Sign in</a></div></nav></header><main class="public-main" id="main-content"><p class="public-muted">esllp · Hiring teams</p><h1>Companies hiring now</h1><p class="public-muted">Discover approved hiring teams with current published roles.</p><p>${result.total} hiring compan${result.total === 1 ? "y" : "ies"}</p><div class="public-grid">${cards}</div>${pagination}</main><footer class="public-footer"><div class="public-footer-inner"><span>© 2026 esllp</span><span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/contact">Contact</a></span></div></footer></body></html>`);
   }
 
   @Get("id/:id")
-  async byId(@Param("id", ParseIntPipe) id: number, @Res() response: Response) {
-    const organization = await this.organizations.findOneBy({ id });
+  async byId(
+    @Param("id", ParseIntPipe) id: number,
+    @Query("jobsPage", new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.assertPositivePage(page);
+    const organization = await this.directory.findById(id);
     if (!organization)
       throw new NotFoundException("Company page was not found.");
-    return this.render(organization, response);
+    response.redirect(
+      301,
+      `/companies/${encodeURIComponent(organization.slug)}${page > 1 ? `?jobsPage=${page}` : ""}`,
+    );
+  }
+
+  @Get(":slug")
+  async bySlug(
+    @Param("slug") slug: string,
+    @Query("jobsPage", new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Res() response: Response,
+  ): Promise<void> {
+    this.assertPositivePage(page);
+    const organization = await this.directory.findBySlug(slug);
+    if (!organization)
+      throw new NotFoundException("Company page was not found.");
+    return this.render(organization, page, response);
   }
 
   private async render(
     organization: EmployerOrganization,
+    page: number,
     response: Response,
   ): Promise<void> {
-    const [owners, jobs] = await Promise.all([
-      this.members.find({
-        where: {
-          organizationId: organization.id,
-          role: OrganizationMemberRole.OWNER,
-          status: "active",
-        },
-        relations: { user: true },
-      }),
-      this.jobs
-        .createQueryBuilder("job")
-        .where("job.organizationId = :organizationId", {
-          organizationId: organization.id,
-        })
-        .andWhere("job.isActive = true")
-        .andWhere(
-          "(job.applicationDeadline IS NULL OR job.applicationDeadline >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)",
-        )
-        .orderBy("job.createdAt", "DESC")
-        .take(100)
-        .getMany(),
-    ]);
-    const approvedOwner = owners.some(
-      (member) =>
-        member.user?.isActive &&
-        member.user.emailVerified &&
-        member.user.employerApprovalStatus === EmployerApprovalStatus.APPROVED,
-    );
+    const result = await this.directory.currentJobs(organization.id, page, 20);
+    const pageCount = Math.max(1, Math.ceil(result.total / result.limit));
+    if (page > pageCount) {
+      throw new NotFoundException("This company jobs page was not found.");
+    }
     const origin = publicOrigin();
     const canonical = `${origin}/companies/${encodeURIComponent(organization.slug)}`;
     const title = `${organization.name} · Company and open jobs`;
     const description =
       organization.description?.trim() ||
       `Explore current job openings at ${organization.name}.`;
+    const safeWebsite = this.safeExternalUrl(organization.website);
+    const safeLogo = this.safeExternalUrl(organization.logoUrl);
     const structuredData = JSON.stringify({
       "@context": "https://schema.org",
       "@type": "Organization",
       name: organization.name,
-      url: organization.website ?? canonical,
+      url: safeWebsite ?? canonical,
       description,
-      ...(organization.logoUrl ? { logo: organization.logoUrl } : {}),
+      ...(safeLogo ? { logo: safeLogo } : {}),
     }).replace(/</g, "\\u003c");
-    const jobCards = jobs.length
-      ? jobs
-          .map(
-            (job) =>
-              `<article class="job"><h2><a href="/#job/${job.id}">${escapeHtml(job.title)}</a></h2><p>${escapeHtml(job.location)} · ${escapeHtml(job.workplaceType)} · ${escapeHtml(job.employmentType)}</p>${job.description ? `<p>${escapeHtml(job.description.slice(0, 800))}</p>` : ""}</article>`,
-          )
+    const jobCards = result.items.length
+      ? result.items
+          .map((job) => {
+            const salary =
+              job.salaryMin === null && job.salaryMax === null
+                ? ""
+                : `${job.salaryCurrency} ${job.salaryMin ?? ""}${job.salaryMin !== null && job.salaryMax !== null ? "–" : ""}${job.salaryMax ?? ""} / ${job.salaryPeriod}`;
+            const skills = (job.skills ?? []).slice(0, 3);
+            return `<article class="public-job"><h2><a href="/share/jobs/${job.id}">${escapeHtml(job.title)}</a></h2><p class="public-muted">${escapeHtml(job.location)} · ${escapeHtml(job.workplaceType)} · ${escapeHtml(job.employmentType)}${job.experience ? ` · ${escapeHtml(job.experience)}` : ""}</p>${salary ? `<p><strong>${escapeHtml(salary)}</strong> · Salary range as provided</p>` : ""}${skills.length ? `<p><strong>Skills:</strong> ${skills.map(escapeHtml).join(" · ")}</p>` : ""}${job.description ? `<p>${escapeHtml(job.description.slice(0, 800))}</p>` : ""}</article>`;
+          })
           .join("")
       : "<p>There are no current public openings at this company.</p>";
+    const pagination = this.pagination(
+      page,
+      pageCount,
+      (targetPage) =>
+        `/companies/${encodeURIComponent(organization.slug)}${targetPage > 1 ? `?jobsPage=${targetPage}` : ""}`,
+    );
+    const paginationMetadata = [
+      page > 1
+        ? `<link rel="prev" href="${escapeHtml(`${canonical}?jobsPage=${page - 1}`)}">`
+        : "",
+      page < pageCount
+        ? `<link rel="next" href="${escapeHtml(`${canonical}?jobsPage=${page + 1}`)}">`
+        : "",
+    ].join("");
     response
       .type("html")
-      .set("Cache-Control", "public, max-age=120, stale-while-revalidate=300")
+      .set("Cache-Control", "public, max-age=60, stale-while-revalidate=120")
       .send(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><meta name="description" content="${escapeHtml(description.slice(0, 300))}"><link rel="canonical" href="${escapeHtml(canonical)}"><script type="application/ld+json">${structuredData}</script><style>body{margin:0;padding:24px;font:16px/1.6 system-ui,sans-serif;color:#18322b;background:#f7f8f5}main{max-width:900px;margin:6vh auto;padding:32px;border:1px solid #e1e8e1;border-radius:16px;background:white}h1{line-height:1.2}.muted{color:#52645c}.job{padding:18px 0;border-top:1px solid #e1e8e1}.job a{color:#183d32}.badge{display:inline-block;padding:3px 10px;border-radius:99px;background:#edf5ee}</style></head>
-<body><main><p><a href="/">esllp · Jobs</a></p>${organization.logoUrl ? `<img src="${escapeHtml(organization.logoUrl)}" alt="${escapeHtml(organization.name)} logo" referrerpolicy="no-referrer" loading="lazy" style="max-width:180px;max-height:90px;object-fit:contain">` : ""}<h1>${escapeHtml(organization.name)}</h1>${organization.verificationStatus === "verified" ? '<p class="badge">Company verified</p><p class="muted">Company registration details were reviewed by the platform.</p>' : ""}${approvedOwner ? '<p class="badge">Employer account approved</p><p class="muted">Approval status is based on the employer account review recorded by the platform; it does not certify company claims.</p>' : '<p class="muted">Employer account approval is not currently confirmed.</p>'}<p>${escapeHtml(description)}</p>${organization.industry ? `<p><strong>Industry:</strong> ${escapeHtml(organization.industry)}</p>` : ""}${organization.companySize ? `<p><strong>Company size:</strong> ${escapeHtml(organization.companySize)}</p>` : ""}${organization.website ? `<p><a href="${escapeHtml(organization.website)}" rel="noopener noreferrer nofollow">${escapeHtml(organization.website)}</a></p>` : ""}<h2>Open jobs</h2>${jobCards}</main></body></html>`);
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><meta name="description" content="${escapeHtml(description.slice(0, 300))}"><link rel="canonical" href="${escapeHtml(page > 1 ? `${canonical}?jobsPage=${page}` : canonical)}">${paginationMetadata}<meta property="og:type" content="profile"><meta property="og:title" content="${escapeHtml(title)}"><meta property="og:description" content="${escapeHtml(description.slice(0, 300))}"><meta property="og:url" content="${escapeHtml(canonical)}"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="${escapeHtml(title)}"><meta name="twitter:description" content="${escapeHtml(description.slice(0, 300))}"><script type="application/ld+json">${structuredData}</script><link rel="stylesheet" href="/public-pages.css"></head>
+<body><a class="public-skip-link" href="#main-content">Skip to main content</a><header class="public-header"><nav class="public-nav" aria-label="Main navigation"><a class="public-brand" href="/">esllp</a><div class="public-nav-links"><a href="/search">Find a job</a><a href="/companies">Companies</a><a href="/for-employers">For employers</a><a href="/sign-in">Sign in</a></div></nav></header><main class="public-main" id="main-content"><p class="public-muted"><a href="/companies">Companies hiring now</a> · Company profile</p>${safeLogo ? `<img src="${escapeHtml(safeLogo)}" alt="${escapeHtml(organization.name)} logo" referrerpolicy="no-referrer" loading="lazy" style="max-width:180px;max-height:90px;object-fit:contain">` : ""}<h1>${escapeHtml(organization.name)}</h1>${organization.verificationStatus === "verified" ? '<p><span class="public-badge">Company verified</span></p><p class="public-muted">Company registration details were reviewed by the platform.</p>' : ""}<p>${escapeHtml(description)}</p>${organization.industry ? `<p><strong>Industry:</strong> ${escapeHtml(organization.industry)}</p>` : ""}${organization.companySize ? `<p><strong>Company size:</strong> ${escapeHtml(organization.companySize)}</p>` : ""}${safeWebsite ? `<p><a href="${escapeHtml(safeWebsite)}" rel="noopener noreferrer nofollow">${escapeHtml(safeWebsite)}</a></p>` : ""}<h2>Open jobs (${result.total})</h2>${jobCards}${pagination}</main><footer class="public-footer"><div class="public-footer-inner"><span>© 2026 esllp</span><span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/contact">Contact</a></span></div></footer></body></html>`);
+  }
+
+  private pagination(
+    page: number,
+    pageCount: number,
+    href: (page: number) => string,
+  ): string {
+    if (pageCount <= 1) return "";
+    return `<nav class="public-pagination" aria-label="Company pages"><span>Page ${page} of ${pageCount}</span>${page > 1 ? `<a rel="prev" href="${escapeHtml(href(page - 1))}">Previous</a>` : ""}${page < pageCount ? `<a rel="next" href="${escapeHtml(href(page + 1))}">Next</a>` : ""}</nav>`;
+  }
+
+  private safeExternalUrl(value: string | null): string | null {
+    if (!value) return null;
+    try {
+      const url = new URL(value);
+      return ["http:", "https:"].includes(url.protocol) ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private assertPositivePage(page: number): void {
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000) {
+      throw new BadRequestException("Page must be a positive supported integer.");
+    }
+  }
+}
+
+@Controller("public-companies")
+export class PublicCompaniesApiController {
+  constructor(private readonly directory: PublicCompanyDirectoryService) {}
+
+  @Get()
+  @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=120")
+  list(
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query("limit", new DefaultValuePipe(6), ParseIntPipe) limit: number,
+  ) {
+    if (
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      page > 1_000_000 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1
+    ) {
+      throw new BadRequestException("Page and limit must be positive integers.");
+    }
+    return this.directory.list(page, limit);
   }
 }

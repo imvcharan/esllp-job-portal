@@ -7,6 +7,8 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { In, Repository } from "typeorm";
 import { AuditService } from "../audit/audit.service";
 import { AuthenticatedUser } from "../auth/auth.types";
+import { EmployerOrganization } from "../employers/organization.entity";
+import { Job } from "../jobs/job.entity";
 import { CandidateApplication } from "../users/candidate-application.entity";
 import {
   ApplicationWorkflowStage,
@@ -39,6 +41,15 @@ const REQUIRED_APPLICATION_STAGES = [
   "interview",
   "rejected",
 ];
+const SYSTEM_APPLICATION_STATUSES = new Set([
+  "offer",
+  "offer_expired",
+  "offer_accepted",
+  "offer_declined",
+  "hired",
+  "withdrawn",
+  "withdrawal_requested",
+]);
 
 @Injectable()
 export class PlatformConfigurationService {
@@ -48,6 +59,10 @@ export class PlatformConfigurationService {
     private readonly audit: AuditService,
     @InjectRepository(CandidateApplication)
     private readonly applications: Repository<CandidateApplication>,
+    @InjectRepository(Job)
+    private readonly jobs: Repository<Job>,
+    @InjectRepository(EmployerOrganization)
+    private readonly organizations: Repository<EmployerOrganization>,
   ) {}
 
   async get() {
@@ -146,6 +161,7 @@ export class PlatformConfigurationService {
     if (values.jobApprovalRequired !== undefined)
       configuration.jobApprovalRequired = values.jobApprovalRequired;
     const taxonomies = this.normalizeTaxonomies(values);
+    await this.assertNoTaxonomyValuesInUse(configuration, taxonomies);
     for (const key of Object.keys(DEFAULT_JOB_TAXONOMIES) as JobTaxonomyKey[]) {
       if (taxonomies[key] !== undefined)
         configuration[key] = taxonomies[key] as string[];
@@ -154,23 +170,10 @@ export class PlatformConfigurationService {
       const applicationStages = this.normalizeApplicationStages(
         values.applicationStages,
       );
-      const nextKeys = new Set(applicationStages.map((stage) => stage.key));
-      const removedKeys = (configuration.applicationStages ?? [])
-        .map((stage) => stage.key)
-        .filter((key) => !nextKeys.has(key));
-      if (removedKeys.length) {
-        const inUse = await this.applications.count({
-          where: [
-            { status: In(removedKeys) },
-            { withdrawalRequestedFromStatus: In(removedKeys) },
-          ],
-        });
-        if (inUse > 0) {
-          throw new BadRequestException(
-            "A stage cannot be removed while applications are currently in it.",
-          );
-        }
-      }
+      await this.assertNoApplicationsInRemovedStages(
+        configuration.applicationStages ?? [],
+        applicationStages,
+      );
       configuration.applicationStages = applicationStages;
     }
     if (values.reportDefinitions !== undefined) {
@@ -228,6 +231,11 @@ export class PlatformConfigurationService {
         id: 1,
         ...DEFAULT_PLATFORM_CONFIGURATION,
       });
+    await this.assertNoTaxonomyValuesInUse(configuration, DEFAULT_JOB_TAXONOMIES);
+    await this.assertNoApplicationsInRemovedStages(
+      configuration.applicationStages ?? [],
+      DEFAULT_APPLICATION_STAGES,
+    );
     Object.assign(configuration, DEFAULT_PLATFORM_CONFIGURATION);
     configuration.customized = false;
     await this.configurations.save(configuration);
@@ -316,6 +324,14 @@ export class PlatformConfigurationService {
       if (seen.has(stage.key)) {
         throw new BadRequestException("Application stage keys must be unique.");
       }
+      if (
+        !REQUIRED_APPLICATION_STAGES.includes(stage.key) &&
+        SYSTEM_APPLICATION_STATUSES.has(stage.key)
+      ) {
+        throw new BadRequestException(
+          `${stage.key} is controlled by a separate application workflow and cannot be configured as a pipeline stage.`,
+        );
+      }
       seen.add(stage.key);
       const transitions = [...new Set(stage.transitions)];
       if (transitions.length !== stage.transitions.length) {
@@ -347,7 +363,10 @@ export class PlatformConfigurationService {
     const keys = new Set(normalized.map((stage) => stage.key));
     if (
       normalized.some((stage) =>
-        stage.transitions.some((target) => !keys.has(target)),
+        stage.transitions.some(
+          (target) =>
+            !keys.has(target) || SYSTEM_APPLICATION_STATUSES.has(target),
+        ),
       )
     ) {
       throw new BadRequestException(
@@ -355,6 +374,74 @@ export class PlatformConfigurationService {
       );
     }
     return normalized;
+  }
+
+  private async assertNoApplicationsInRemovedStages(
+    currentStages: ApplicationWorkflowStage[],
+    nextStages: ApplicationWorkflowStage[],
+  ) {
+    const nextKeys = new Set(nextStages.map((stage) => stage.key));
+    const removedKeys = currentStages
+      .map((stage) => stage.key)
+      .filter((key) => !nextKeys.has(key));
+    if (!removedKeys.length) return;
+    const inUse = await this.applications.count({
+      where: [
+        { status: In(removedKeys) },
+        { withdrawalRequestedFromStatus: In(removedKeys) },
+      ],
+    });
+    if (inUse > 0) {
+      throw new BadRequestException(
+        "A stage cannot be removed while applications are currently in it.",
+      );
+    }
+  }
+
+  private async assertNoTaxonomyValuesInUse(
+    current: PlatformConfiguration,
+    next: Partial<Record<JobTaxonomyKey, string[]>>,
+  ): Promise<void> {
+    const checks: Array<{
+      key: JobTaxonomyKey;
+      count: (values: string[]) => Promise<number>;
+    }> = [
+      {
+        key: "jobCategories",
+        count: (values) => this.jobs.count({ where: { category: In(values) } }),
+      },
+      {
+        key: "industries",
+        count: async (values) =>
+          (await this.jobs.count({ where: { industry: In(values) } })) +
+          (await this.organizations.count({ where: { industry: In(values) } })),
+      },
+      {
+        key: "locations",
+        count: (values) => this.jobs.count({ where: { location: In(values) } }),
+      },
+      {
+        key: "employmentTypes",
+        count: (values) =>
+          this.jobs.count({ where: { employmentType: In(values) } }),
+      },
+      {
+        key: "workplaceTypes",
+        count: (values) =>
+          this.jobs.count({ where: { workplaceType: In(values) } }),
+      },
+    ];
+    for (const { key, count } of checks) {
+      const nextValues = next[key];
+      if (nextValues === undefined) continue;
+      const previous = current[key] ?? DEFAULT_JOB_TAXONOMIES[key];
+      const removed = previous.filter((value) => !nextValues.includes(value));
+      if (removed.length && (await count(removed)) > 0) {
+        throw new BadRequestException(
+          `Cannot remove ${key} values that are still used by jobs or companies. Update those records first.`,
+        );
+      }
+    }
   }
 
   private normalizeReportDefinitions(

@@ -9,6 +9,9 @@ import { PaymentRefund } from "./payment-refund.entity";
 import { PaymentInvoice } from "./payment-invoice.entity";
 import { CommercialControlsService } from "./commercial-controls.service";
 import { AdminCommercialControlsController } from "./commercial-controls.controller";
+import { EmployerCommercialProduct } from "./employer-commercial-product.entity";
+import { EmployerCommercialOrder } from "./employer-commercial-order.entity";
+import { EmployerCommercialRequest } from "../employers/commercial-request.entity";
 
 @Module({
   imports: [
@@ -17,6 +20,9 @@ import { AdminCommercialControlsController } from "./commercial-controls.control
       PaymentCoupon,
       PaymentRefund,
       PaymentInvoice,
+      EmployerCommercialProduct,
+      EmployerCommercialOrder,
+      EmployerCommercialRequest,
     ]),
     AuthModule,
     AuditModule,

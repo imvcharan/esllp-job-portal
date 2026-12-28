@@ -12,9 +12,14 @@ const {
 const {
   CandidateApplicationStatus,
 } = require("../dist/users/candidate-application-status.entity.js");
+const { CandidateProfile } = require("../dist/users/candidate-profile.entity.js");
 const { Job } = require("../dist/jobs/job.entity.js");
 
-function createSubmissionService({ auditRecord }) {
+function createSubmissionService({
+  auditRecord,
+  profile = null,
+  resumeScanStatus = "clean",
+} = {}) {
   const application = {
     id: 21,
     userId: 42,
@@ -47,6 +52,9 @@ function createSubmissionService({ auditRecord }) {
       }
       if (entity === CandidateApplicationDocument) {
         return { find: async () => [] };
+      }
+      if (entity === CandidateProfile) {
+        return { findOne: async () => profile };
       }
       if (entity === CandidateApplication) {
         return { findOne: async () => application };
@@ -94,7 +102,7 @@ function createSubmissionService({ auditRecord }) {
       requiredDocuments: [],
     }),
   };
-  service.profilesRepository = { findOneBy: async () => null };
+  service.profilesRepository = { findOneBy: async () => profile };
   service.usersRepository = {
     findOneBy: async () => ({ id: 42, isActive: true }),
   };
@@ -102,6 +110,9 @@ function createSubmissionService({ auditRecord }) {
     transaction: async (callback) => callback(transactionManager),
   };
   service.auditService = { record: auditRecord };
+  service.fileStorage = {
+    scanStatus: async () => resumeScanStatus,
+  };
   service.getHistories = async () => new Map([[application.id, []]]);
   service.getWorkflowRecords = async () => ({
     offers: new Map(),
@@ -144,4 +155,25 @@ test("application submission does not report success when its audit write fails"
     /audit storage unavailable/,
   );
   assert.equal(employerNotified, false);
+});
+
+test("application submission rejects a resume that is not cleanly scanned", async () => {
+  const setup = createSubmissionService({
+    auditRecord: async () => {},
+    profile: {
+      resumePath: "42/resume/current.pdf",
+      resumeFileName: "current.pdf",
+    },
+    resumeScanStatus: "pending",
+  });
+
+  await assert.rejects(
+    () =>
+      setup.service.submit(
+        { id: 42 },
+        7,
+        { includeResume: true },
+      ),
+    /must pass its security scan/,
+  );
 });

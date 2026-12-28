@@ -18,6 +18,7 @@ import {
 import { Throttle } from "@nestjs/throttler";
 import { Request } from "express";
 import { AuthenticatedUser } from "../auth/auth.types";
+import { AdminPermissions } from "../auth/admin-permissions";
 import { CurrentUser } from "../auth/current-user.decorator";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { Roles } from "../auth/roles.decorator";
@@ -56,6 +57,7 @@ export class ReportsController {
 @Controller("admin/reports")
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.STAFF, UserRole.ADMIN, UserRole.SUPERADMIN)
+@AdminPermissions("reports")
 export class AdminReportsController {
   constructor(private readonly reportsService: ReportsService) {}
 

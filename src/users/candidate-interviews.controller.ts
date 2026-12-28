@@ -3,9 +3,11 @@ import {
   Controller,
   Get,
   Header,
+  DefaultValuePipe,
   Param,
   ParseIntPipe,
   Patch,
+  Query,
   UseGuards,
 } from "@nestjs/common";
 import { AuthenticatedUser } from "../auth/auth.types";
@@ -25,8 +27,12 @@ export class CandidateInterviewsController {
 
   @Get()
   @Header("Cache-Control", "private, no-store")
-  list(@CurrentUser() user: AuthenticatedUser) {
-    return this.interviews.listForCandidate(user);
+  list(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+  ) {
+    return this.interviews.listForCandidate(user, page, limit);
   }
 
   @Patch(":interviewId/response")

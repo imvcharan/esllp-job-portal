@@ -112,12 +112,36 @@ import { EmployerJobLifecycleAndTrust1729000000058 } from "./database/migrations
 import { ApplicantInboxAndResumeSearch1729000000059 } from "./database/migrations/1729000000059-ApplicantInboxAndResumeSearch";
 import { InterviewLifecycleAndFeedback1729000000060 } from "./database/migrations/1729000000060-InterviewLifecycleAndFeedback";
 import { EmployerInterviewFeedback } from "./employers/employer-interview-feedback.entity";
+import { EmployerInterviewParticipant } from "./employers/employer-interview-participant.entity";
+import { AtsWorkflowImprovements1729000000065 } from "./database/migrations/1729000000065-AtsWorkflowImprovements";
 import { EmployerPlanAndDeletionIndexes1729000000054 } from "./database/migrations/1729000000054-EmployerPlanAndDeletionIndexes";
 import { PaymentCoupon } from "./payments/payment-coupon.entity";
 import { PaymentRefund } from "./payments/payment-refund.entity";
 import { PaymentInvoice } from "./payments/payment-invoice.entity";
+import { EmployerCommercialProduct } from "./payments/employer-commercial-product.entity";
+import { EmployerCommercialOrder } from "./payments/employer-commercial-order.entity";
+import { EmployerCommercialRequest } from "./employers/commercial-request.entity";
+import { EmployerCommercialProductsAndRequests1729000000074 } from "./database/migrations/1729000000074-EmployerCommercialProductsAndRequests";
+import { CommercialRefundSource1729000000075 } from "./database/migrations/1729000000075-CommercialRefundSource";
+import { JobSeoPublicationDates1729000000077 } from "./database/migrations/1729000000077-JobSeoPublicationDates";
+import { BackfillContentEntryRevisions1729000000078 } from "./database/migrations/1729000000078-BackfillContentEntryRevisions";
+import { CandidateProfileOptimisticVersion1729000000079 } from "./database/migrations/1729000000079-CandidateProfileOptimisticVersion";
 import { FeaturedJobPlacement } from "./employers/featured-job-placement.entity";
 import { EmployerBillingProfile1729000000061 } from "./database/migrations/1729000000061-EmployerBillingProfile";
+import { CandidateProfilePreferencesAndScanState1729000000062 } from "./database/migrations/1729000000062-CandidateProfilePreferencesAndScanState";
+import { ContentResourceMetadata1729000000066 } from "./database/migrations/1729000000066-ContentResourceMetadata";
+import { CandidateRecommendationFeedback } from "./users/candidate-recommendation-feedback.entity";
+import { CandidateRecommendationFeedback1729000000067 } from "./database/migrations/1729000000067-CandidateRecommendationFeedback";
+import { EmployerCandidateMatchReview } from "./employers/employer-candidate-match-review.entity";
+import { PreferredJobSkillsAndCandidateMatchReviews1729000000068 } from "./database/migrations/1729000000068-PreferredJobSkillsAndCandidateMatchReviews";
+import { FeaturedPlacementControls1729000000069 } from "./database/migrations/1729000000069-FeaturedPlacementControls";
+import { SupportCase } from "./support/support-case.entity";
+import { SupportCaseMessage } from "./support/support-case-message.entity";
+import { SupportCases1729000000070 } from "./database/migrations/1729000000070-SupportCases";
+import { CmsEditorialSeoBannersEmailVersions1729000000071 } from "./database/migrations/1729000000071-CmsEditorialSeoBannersEmailVersions";
+import { BillingReconciliationAndCouponRedemptions1729000000072 } from "./database/migrations/1729000000072-BillingReconciliationAndCouponRedemptions";
+import { ConfigurableAdminRolePermissions1729000000073 } from "./database/migrations/1729000000073-ConfigurableAdminRolePermissions";
+import { SupportCasesModule } from "./support/support-cases.module";
 import { InfrastructureModule } from "./infrastructure/infrastructure.module";
 import { appProcessRole } from "./infrastructure/process-role";
 
@@ -145,6 +169,7 @@ import { appProcessRole } from "./infrastructure/process-role";
         EmployerApplicationTag,
         EmployerInterview,
         EmployerInterviewFeedback,
+        EmployerInterviewParticipant,
         UserNotification,
         RazorpayWebhookEvent,
         CandidateSavedSearch,
@@ -166,10 +191,17 @@ import { appProcessRole } from "./infrastructure/process-role";
         SuperadminMfa,
         SuperadminMfaRecoveryCode,
         CandidateQuickApplyPreference,
+        CandidateRecommendationFeedback,
+        EmployerCandidateMatchReview,
         PaymentCoupon,
         PaymentRefund,
         PaymentInvoice,
         FeaturedJobPlacement,
+        SupportCase,
+        SupportCaseMessage,
+        EmployerCommercialProduct,
+        EmployerCommercialOrder,
+        EmployerCommercialRequest,
       ],
       migrations: [
         CreateJobsTable1729000000000,
@@ -233,7 +265,22 @@ import { appProcessRole } from "./infrastructure/process-role";
         EmployerJobLifecycleAndTrust1729000000058,
         ApplicantInboxAndResumeSearch1729000000059,
         InterviewLifecycleAndFeedback1729000000060,
+        AtsWorkflowImprovements1729000000065,
         EmployerBillingProfile1729000000061,
+        CandidateProfilePreferencesAndScanState1729000000062,
+        ContentResourceMetadata1729000000066,
+        CandidateRecommendationFeedback1729000000067,
+        PreferredJobSkillsAndCandidateMatchReviews1729000000068,
+        FeaturedPlacementControls1729000000069,
+        SupportCases1729000000070,
+        CmsEditorialSeoBannersEmailVersions1729000000071,
+        BillingReconciliationAndCouponRedemptions1729000000072,
+        ConfigurableAdminRolePermissions1729000000073,
+        EmployerCommercialProductsAndRequests1729000000074,
+        CommercialRefundSource1729000000075,
+        JobSeoPublicationDates1729000000077,
+        BackfillContentEntryRevisions1729000000078,
+        CandidateProfileOptimisticVersion1729000000079,
       ],
       migrationsRun: appProcessRole() !== "worker",
       synchronize: false,
@@ -246,6 +293,7 @@ import { appProcessRole } from "./infrastructure/process-role";
     ReportsModule,
     PaymentsModule,
     ContentModule,
+    SupportCasesModule,
     InfrastructureModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

@@ -35,17 +35,20 @@ test("email template updates validate placeholders and record audited changes", 
   service.dataSource = {
     transaction: async (callback) =>
       callback({
-        query: async (_sql, parameters) => {
-          updates.push(parameters);
-          return [
-            {
+        query: async (sql, parameters) => {
+          if (sql.includes("SELECT version")) return [{ version: 1 }];
+          if (sql.includes("UPDATE notification_email_templates")) {
+            updates.push(parameters);
+            return [{
               key: parameters[0],
               subject: parameters[1],
               body: parameters[2],
               customized: true,
+              version: 2,
               updatedAt: new Date(),
-            },
-          ];
+            }];
+          }
+          return [];
         },
       }),
   };
@@ -64,6 +67,16 @@ test("email template updates validate placeholders and record audited changes", 
     ),
     /Unsupported placeholder/,
   );
+  await assert.rejects(
+    service.update(
+      "login_code",
+      "Sign-in ready",
+      "Your one-time code is ready.",
+      "Remove a required placeholder",
+      actor,
+    ),
+    /Missing required placeholders: \{\{code\}\}/,
+  );
   assert.equal(updates.length, 0);
 
   const updated = await service.update(
@@ -74,6 +87,7 @@ test("email template updates validate placeholders and record audited changes", 
     actor,
   );
   assert.equal(updated.customized, true);
+  assert.equal(updated.version, 2);
   assert.equal(auditEvents.length, 1);
   assert.equal(auditEvents[0].action, "notification_template.updated");
   assert.deepEqual(updates[0], [
@@ -82,4 +96,22 @@ test("email template updates validate placeholders and record audited changes", 
     "Your one-time code is {{code}}.",
     actor.id,
   ]);
+});
+
+test("email template preview explicitly reports missing required values and preserves plain text", async () => {
+  const service = Object.create(NotificationTemplatesService.prototype);
+  service.dataSource = {
+    query: async () => [{
+      subject: "Application update: {{jobTitle}}",
+      body: "Your application at {{company}} changed.",
+    }],
+  };
+  const preview = await service.preview(
+    "application_status",
+    { jobTitle: "<b>Engineer</b>" },
+  );
+  assert.equal(preview.subject, "Application update: <b>Engineer</b>");
+  assert.equal(preview.body, "Your application at {{company}} changed.");
+  assert.deepEqual(preview.missingPlaceholders, ["status"]);
+  assert.deepEqual(preview.missingValues, ["company"]);
 });

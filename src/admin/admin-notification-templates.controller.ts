@@ -16,6 +16,7 @@ import { RolesGuard } from "../auth/roles.guard";
 import { UserRole } from "../users/user.entity";
 import { AdminActionReasonDto } from "./dto/admin-action-reason.dto";
 import { UpdateNotificationTemplateDto } from "./dto/update-notification-template.dto";
+import { PreviewNotificationTemplateDto } from "./dto/preview-notification-template.dto";
 import { NotificationTemplatesService } from "../notifications/notification-templates.service";
 
 @Controller("admin/notification-templates")
@@ -28,6 +29,26 @@ export class AdminNotificationTemplatesController {
   @Header("Cache-Control", "private, no-store")
   list() {
     return this.templates.list();
+  }
+
+  @Get(":key/versions")
+  @Header("Cache-Control", "private, no-store")
+  history(@Param("key") key: string) {
+    return this.templates.history(key);
+  }
+
+  @Post(":key/preview")
+  @Header("Cache-Control", "private, no-store")
+  preview(
+    @Param("key") key: string,
+    @Body() dto: PreviewNotificationTemplateDto,
+  ) {
+    return this.templates.preview(
+      key,
+      dto.values ?? {},
+      dto.subject,
+      dto.body,
+    );
   }
 
   @Put(":key")

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -64,7 +65,10 @@ export class CandidateApplicationsService {
 
   async list(user: AuthenticatedUser, requestedPage = 1, requestedLimit = 20) {
     const limit = Math.min(100, Math.max(1, requestedLimit));
-    const page = Math.min(1_000_000, Math.max(1, requestedPage));
+    const page = Math.min(
+      Math.floor(10_000 / limit) + 1,
+      Math.max(1, requestedPage),
+    );
     const [applications, total] = await this.applicationsRepository
       .createQueryBuilder("application")
       .innerJoinAndSelect("application.job", "job")
@@ -74,6 +78,10 @@ export class CandidateApplicationsService {
       .skip((page - 1) * limit)
       .take(limit)
       .getManyAndCount();
+    const maxPage = Math.min(
+      Math.max(1, Math.ceil(total / limit)),
+      Math.floor(10_000 / limit) + 1,
+    );
     const histories = await this.getHistories(applications);
     const records = await this.getWorkflowRecords(applications);
     return {
@@ -88,6 +96,7 @@ export class CandidateApplicationsService {
       total,
       page,
       limit,
+      maxPage,
     };
   }
 
@@ -107,7 +116,17 @@ export class CandidateApplicationsService {
       relations: { job: true },
       order: { createdAt: "DESC", id: "DESC" },
     });
-    if (!application) return { application: null, quickApplyPreference };
+    if (!application) {
+      const previouslyWithdrawn = await this.applicationsRepository.findOne({
+        where: { userId: user.id, jobId, status: "withdrawn" },
+        order: { createdAt: "DESC", id: "DESC" },
+      });
+      return {
+        application: null,
+        quickApplyPreference,
+        previouslyWithdrawn: Boolean(previouslyWithdrawn),
+      };
+    }
     const histories = await this.getHistories([application]);
     const records = await this.getWorkflowRecords([application]);
     return {
@@ -118,6 +137,7 @@ export class CandidateApplicationsService {
         records.messages.get(application.id) ?? [],
       ),
       quickApplyPreference,
+      previouslyWithdrawn: false,
     };
   }
 
@@ -144,7 +164,7 @@ export class CandidateApplicationsService {
         "This role requires additional answers or documents; use the standard application review.",
       );
     const existingApplication = await this.applicationsRepository.findOne({
-      where: { userId: user.id, jobId },
+      where: { userId: user.id, jobId, status: Not("withdrawn") },
     });
     if (existingApplication)
       throw new BadRequestException(
@@ -156,6 +176,13 @@ export class CandidateApplicationsService {
     if (dto.includeResume && !profile?.resumePath)
       throw new BadRequestException(
         "Upload a resume to your profile before choosing to include it.",
+      );
+    if (
+      dto.includeResume &&
+      (await this.fileStorage.scanStatus(profile!.resumePath!)) !== "clean"
+    )
+      throw new BadRequestException(
+        "Your resume must pass its security scan before you can include it.",
       );
     if (dto.shareProfile && !profile?.shareProfileOnApplication)
       throw new BadRequestException(
@@ -439,6 +466,43 @@ export class CandidateApplicationsService {
         throw new BadRequestException(
           "This role requires additional answers or documents; use the standard application review.",
         );
+      const applicationProfile =
+        includeResume || shareProfile
+          ? await manager.getRepository(CandidateProfile).findOne({
+              where: { userId: user.id },
+              lock: { mode: "pessimistic_write" },
+            })
+          : profile;
+      if (includeResume && !applicationProfile?.resumePath) {
+        throw new BadRequestException(
+          "Upload a resume to your profile before choosing to include it.",
+        );
+      }
+      if (
+        includeResume &&
+        (await this.fileStorage.scanStatus(applicationProfile!.resumePath!)) !==
+          "clean"
+      ) {
+        throw new BadRequestException(
+          "Your resume must pass its security scan before you can include it.",
+        );
+      }
+      if (
+        shareProfile &&
+        !applicationProfile?.shareProfileOnApplication
+      ) {
+        throw new BadRequestException(
+          "Enable profile sharing in your profile preferences before sharing it with an application.",
+        );
+      }
+      if (
+        shareProfile &&
+        applicationProfile?.profileVisibility === "private"
+      ) {
+        throw new BadRequestException(
+          "Change profile visibility to applications or recruiters before sharing profile details with an application.",
+        );
+      }
       const applicationAnswers = collectApplicationAnswers(
         lockedJob.applicationQuestions,
         dto.answers,
@@ -482,22 +546,24 @@ export class CandidateApplicationsService {
           jobId,
           coverLetter: dto.coverLetter?.trim() || null,
           status: "submitted",
-          resumePath: includeResume ? profile!.resumePath : null,
-          resumeFileName: includeResume ? profile!.resumeFileName : null,
+          resumePath: includeResume ? applicationProfile!.resumePath : null,
+          resumeFileName: includeResume
+            ? applicationProfile!.resumeFileName
+            : null,
           profileShared: shareProfile,
           sourceAttribution,
           profileSnapshot: shareProfile
             ? {
                 displayName: account.displayName,
-                headline: profile!.headline,
-                location: profile!.location,
-                summary: profile!.summary,
-                skills: this.parseSkills(profile!.skills),
-                experience: profile!.experience,
-                education: profile!.education,
-                certifications: profile!.certifications,
-                links: profile!.links,
-                ...(profile!.allowRecruiterContact
+                headline: applicationProfile!.headline,
+                location: applicationProfile!.location,
+                summary: applicationProfile!.summary,
+                skills: this.parseSkills(applicationProfile!.skills),
+                experience: applicationProfile!.experience,
+                education: applicationProfile!.education,
+                certifications: applicationProfile!.certifications,
+                links: applicationProfile!.links,
+                ...(applicationProfile!.allowRecruiterContact
                   ? {
                       email: account.email,
                       ...(account.phoneVerified && account.phoneE164
@@ -578,7 +644,7 @@ export class CandidateApplicationsService {
   async withdraw(user: AuthenticatedUser, applicationId: number) {
     const applicationStages = (await this.platformConfiguration.get())
       .applicationStages;
-    await this.dataSource.transaction(async (manager) => {
+    const response = await this.dataSource.transaction(async (manager) => {
       const applications = manager.getRepository(CandidateApplication);
       const application = await applications.findOne({
         where: { id: applicationId, userId: user.id },
@@ -639,26 +705,37 @@ export class CandidateApplicationsService {
           ),
         );
       }
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "candidate.application_withdrawal_requested",
+          targetType: "application",
+          targetId: application.id,
+          details: { jobId: application.jobId },
+        },
+        manager,
+      );
+      const [histories, offer, messages] = await Promise.all([
+        manager.getRepository(CandidateApplicationStatus).find({
+          where: { applicationId },
+          order: { createdAt: "ASC", id: "ASC" },
+        }),
+        manager.getRepository(CandidateApplicationOffer).findOne({
+          where: { applicationId },
+        }),
+        manager.getRepository(CandidateApplicationMessage).find({
+          where: { applicationId },
+          relations: { sender: true },
+          order: { createdAt: "ASC", id: "ASC" },
+        }),
+      ]);
+      return { application, histories, offer, messages };
     });
-    const application = await this.applicationsRepository.findOne({
-      where: { id: applicationId, userId: user.id },
-      relations: { job: true },
-    });
-    if (!application) throw new NotFoundException("Application was not found");
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "candidate.application_withdrawal_requested",
-      targetType: "application",
-      targetId: application.id,
-      details: { jobId: application.jobId },
-    });
-    const histories = await this.getHistories([application]);
-    const records = await this.getWorkflowRecords([application]);
     return this.toCandidateResponse(
-      application,
-      histories.get(application.id) ?? [],
-      records.offers.get(application.id) ?? null,
-      records.messages.get(application.id) ?? [],
+      response.application,
+      response.histories,
+      response.offer,
+      response.messages,
     );
   }
 
@@ -696,7 +773,13 @@ export class CandidateApplicationsService {
             title: application.job.title,
             company: application.job.company,
           },
-          history: histories.get(application.id) ?? [],
+          history: (histories.get(application.id) ?? []).map((entry) => ({
+            fromStatus: entry.fromStatus,
+            toStatus: entry.toStatus,
+            note: entry.note,
+            changedByName: entry.changedBy?.displayName ?? null,
+            createdAt: entry.createdAt,
+          })),
         };
       }),
     );
@@ -910,39 +993,64 @@ export class CandidateApplicationsService {
           ),
         );
       }
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: `candidate.application_offer_${decision}`,
+          targetType: "application",
+          targetId: applicationId,
+        },
+        manager,
+      );
       return { expired: false as const, status };
     });
     if (result.expired)
       throw new BadRequestException(
         "This offer has expired and can no longer be accepted.",
       );
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: `candidate.application_offer_${decision}`,
-      targetType: "application",
-      targetId: applicationId,
-    });
     return { applicationId, status: result.status };
   }
 
-  async listMessages(user: AuthenticatedUser, applicationId: number) {
+  async listMessages(
+    user: AuthenticatedUser,
+    applicationId: number,
+    requestedPage = 1,
+    requestedLimit = 20,
+  ) {
     const application = await this.applicationsRepository.findOneBy({
       id: applicationId,
       userId: user.id,
     });
     if (!application) throw new NotFoundException("Application was not found.");
-    const messages = await this.messagesRepository.find({
+    const limit = Math.min(50, Math.max(1, requestedLimit));
+    const page = Math.min(
+      Math.floor(10_000 / limit) + 1,
+      Math.max(1, requestedPage),
+    );
+    const [messages, total] = await this.messagesRepository.findAndCount({
       where: { applicationId },
       relations: { sender: true },
-      order: { createdAt: "ASC", id: "ASC" },
+      order: { createdAt: "DESC", id: "DESC" },
+      skip: (page - 1) * limit,
+      take: limit,
     });
-    return messages.map((message) => ({
-      id: message.id,
-      message: message.message,
-      senderUserId: message.senderUserId,
-      senderName: message.sender.displayName,
-      createdAt: message.createdAt,
-    }));
+    const maxPage = Math.min(
+      Math.max(1, Math.ceil(total / limit)),
+      Math.floor(10_000 / limit) + 1,
+    );
+    return {
+      items: messages.reverse().map((message) => ({
+        id: message.id,
+        message: message.message,
+        senderUserId: message.senderUserId,
+        senderName: message.sender.displayName,
+        createdAt: message.createdAt,
+      })),
+      total,
+      page,
+      limit,
+      hasMore: page < maxPage && page * limit < total,
+    };
   }
 
   async sendMessage(
@@ -954,54 +1062,88 @@ export class CandidateApplicationsService {
     if (!messageText) {
       throw new BadRequestException("Write a message before sending it.");
     }
-    const application = await this.applicationsRepository.findOne({
-      where: { id: applicationId, userId: user.id },
-      relations: { job: true },
-    });
-    if (!application) throw new NotFoundException("Application was not found.");
-    const message = await this.messagesRepository.save(
-      this.messagesRepository.create({
-        applicationId,
-        senderUserId: user.id,
-        message: messageText,
-      }),
-    );
-    const recipientIds = application.job.organizationId
-      ? (
-          await this.organizationMembers.find({
+    const message = await this.dataSource.transaction(
+      async (manager) => {
+        const application = await manager
+          .getRepository(CandidateApplication)
+          .findOne({
+            where: { id: applicationId, userId: user.id },
+            relations: { job: true },
+            lock: { mode: "pessimistic_write" },
+          });
+        if (!application)
+          throw new NotFoundException("Application was not found.");
+        const messageRepository = manager.getRepository(
+          CandidateApplicationMessage,
+        );
+        if (dto.idempotencyKey) {
+          const existingMessage = await messageRepository.findOne({
             where: {
-              organizationId: application.job.organizationId,
-              status: "active",
+              applicationId,
+              senderUserId: user.id,
+              idempotencyKey: dto.idempotencyKey,
             },
-          })
-        )
-          .map((member) => member.userId)
-          .filter((id): id is number => id !== null && id !== user.id)
-      : application.job.employerUserId &&
-          application.job.employerUserId !== user.id
-        ? [application.job.employerUserId]
-        : [];
-    if (recipientIds.length) {
-      await this.notificationsRepository.save(
-        [...new Set(recipientIds)].map((userId) =>
-          this.notificationsRepository.create({
-            userId,
-            type: "application_message",
-            title: "New candidate message",
-            message: `A candidate sent a message about ${application.job.title}.`,
-            link: "/#dashboard/applicants",
-            readAt: null,
+          });
+          if (existingMessage) {
+            if (existingMessage.message !== messageText) {
+              throw new ConflictException(
+                "This message retry key has already been used for different content.",
+              );
+            }
+            return existingMessage;
+          }
+        }
+        const message = await messageRepository.save(
+          messageRepository.create({
+            applicationId,
+            senderUserId: user.id,
+            message: messageText,
+            idempotencyKey: dto.idempotencyKey ?? null,
           }),
-        ),
-      );
-    }
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "candidate.application_message_sent",
-      targetType: "application",
-      targetId: applicationId,
-      details: { jobId: application.jobId },
-    });
+        );
+        const recipientIds = application.job.organizationId
+          ? (
+              await manager.getRepository(EmployerOrganizationMember).find({
+                where: {
+                  organizationId: application.job.organizationId,
+                  status: "active",
+                },
+              })
+            )
+              .map((member) => member.userId)
+              .filter((id): id is number => id !== null && id !== user.id)
+          : application.job.employerUserId &&
+              application.job.employerUserId !== user.id
+            ? [application.job.employerUserId]
+            : [];
+        if (recipientIds.length) {
+          const notifications = manager.getRepository(UserNotification);
+          await notifications.save(
+            [...new Set(recipientIds)].map((userId) =>
+              notifications.create({
+                userId,
+                type: "application_message",
+                title: "New candidate message",
+                message: `A candidate sent a message about ${application.job.title}.`,
+                link: "/#dashboard/applicants",
+                readAt: null,
+              }),
+            ),
+          );
+        }
+        await this.auditService.record(
+          {
+            actorUserId: user.id,
+            action: "candidate.application_message_sent",
+            targetType: "application",
+            targetId: applicationId,
+            details: { jobId: application.jobId },
+          },
+          manager,
+        );
+        return message;
+      },
+    );
     return {
       id: message.id,
       message: message.message,
@@ -1018,6 +1160,7 @@ export class CandidateApplicationsService {
       where: applications.map((application) => ({
         applicationId: application.id,
       })),
+      relations: { changedBy: true },
       order: { createdAt: "ASC", id: "ASC" },
     });
     const histories = new Map<number, CandidateApplicationStatus[]>();
@@ -1037,28 +1180,18 @@ export class CandidateApplicationsService {
         messages: new Map<number, CandidateApplicationMessage[]>(),
       };
     }
-    const [offers, messages] = await Promise.all([
-      this.offersRepository.find({
-        where: ids.map((applicationId) => ({ applicationId })),
-      }),
-      this.messagesRepository.find({
-        where: ids.map((applicationId) => ({ applicationId })),
-        relations: { sender: true },
-        order: { createdAt: "ASC", id: "ASC" },
-      }),
-    ]);
+    const offers = await this.offersRepository.find({
+      where: ids.map((applicationId) => ({ applicationId })),
+    });
     const offerByApplication = new Map(
       offers.map((offer) => [offer.applicationId, offer]),
     );
-    const messagesByApplication = new Map<
-      number,
-      CandidateApplicationMessage[]
-    >();
-    for (const message of messages) {
-      const items = messagesByApplication.get(message.applicationId) ?? [];
-      items.push(message);
-      messagesByApplication.set(message.applicationId, items);
-    }
+    const messagesByApplication = new Map(
+      ids.map((applicationId) => [
+        applicationId,
+        [] as CandidateApplicationMessage[],
+      ]),
+    );
     return { offers: offerByApplication, messages: messagesByApplication };
   }
 
@@ -1110,6 +1243,7 @@ export class CandidateApplicationsService {
         fromStatus: entry.fromStatus,
         toStatus: entry.toStatus,
         note: entry.note,
+        changedByName: entry.changedBy?.displayName ?? null,
         createdAt: entry.createdAt,
       })),
       job: {

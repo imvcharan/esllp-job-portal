@@ -13,6 +13,7 @@ import { EmployerApplicationNote } from "./employer-application-note.entity";
 import { EmployerApplicationTag } from "./employer-application-tag.entity";
 import { EmployerInterview } from "./employer-interview.entity";
 import { EmployerInterviewFeedback } from "./employer-interview-feedback.entity";
+import { EmployerInterviewParticipant } from "./employer-interview-participant.entity";
 import { EmployerOrganizationMember } from "./organization-member.entity";
 import { EmployerOrganization } from "./organization.entity";
 import { RazorpayWebhookEvent } from "./razorpay-webhook-event.entity";
@@ -26,7 +27,10 @@ import { CandidateApplicationMessage } from "../users/candidate-application-mess
 import { CandidateProfile } from "../users/candidate-profile.entity";
 import { PaymentsModule } from "../payments/payments.module";
 import { EmployerSavedSearch } from "./employer-saved-search.entity";
-import { PublicCompanyPagesController } from "./public-company-pages.controller";
+import {
+  PublicCompaniesApiController,
+  PublicCompanyPagesController,
+} from "./public-company-pages.controller";
 import { EmployerApplicationScorecard } from "./employer-application-scorecard.entity";
 import { CandidateApplicationDocument } from "../users/candidate-application-document.entity";
 import { PlatformConfigurationModule } from "../platform-config/platform-configuration.module";
@@ -34,6 +38,14 @@ import { InterviewReminderService } from "./interview-reminder.service";
 import { FeaturedJobPlacement } from "./featured-job-placement.entity";
 import { GoogleCalendarService } from "./google-calendar.service";
 import { InfrastructureModule } from "../infrastructure/infrastructure.module";
+import { EmployerCandidateMatchReview } from "./employer-candidate-match-review.entity";
+import { EmployerCommercialOrder } from "../payments/employer-commercial-order.entity";
+import { EmployerCommercialProduct } from "../payments/employer-commercial-product.entity";
+import { EmployerCommercialRequest } from "./commercial-request.entity";
+import { EmployerCommercialController } from "./employer-commercial.controller";
+import { EmployerCommercialWebhookController } from "./employer-commercial.controller";
+import { EmployerCommercialService } from "./employer-commercial.service";
+import { AdminEmployerCommercialController } from "./admin-employer-commercial.controller";
 
 @Module({
   imports: [
@@ -44,6 +56,7 @@ import { InfrastructureModule } from "../infrastructure/infrastructure.module";
       EmployerApplicationTag,
       EmployerInterview,
       EmployerInterviewFeedback,
+      EmployerInterviewParticipant,
       UserNotification,
       RazorpayWebhookEvent,
       CandidateApplication,
@@ -57,6 +70,10 @@ import { InfrastructureModule } from "../infrastructure/infrastructure.module";
       EmployerApplicationScorecard,
       CandidateApplicationDocument,
       FeaturedJobPlacement,
+      EmployerCandidateMatchReview,
+      EmployerCommercialOrder,
+      EmployerCommercialProduct,
+      EmployerCommercialRequest,
     ]),
     AuthModule,
     AuditModule,
@@ -70,12 +87,17 @@ import { InfrastructureModule } from "../infrastructure/infrastructure.module";
     EmployersController,
     RazorpayWebhookController,
     PublicCompanyPagesController,
+    PublicCompaniesApiController,
+    EmployerCommercialController,
+    EmployerCommercialWebhookController,
+    AdminEmployerCommercialController,
   ],
   providers: [
     EmployersService,
     EmployerApprovalGuard,
     InterviewReminderService,
     GoogleCalendarService,
+    EmployerCommercialService,
   ],
   exports: [EmployersService, InterviewReminderService],
 })

@@ -30,8 +30,15 @@ export class CandidateNotificationsController {
   list(
     @CurrentUser() user: AuthenticatedUser,
     @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query("limit", new DefaultValuePipe(25), ParseIntPipe) limit = 25,
   ) {
-    return this.notificationsService.list(user, page);
+    return this.notificationsService.list(user, page, limit);
+  }
+
+  @Patch("read-all")
+  @Header("Cache-Control", "private, no-store")
+  markAllRead(@CurrentUser() user: AuthenticatedUser) {
+    return this.notificationsService.markAllRead(user);
   }
 
   @Patch(":notificationId/read")

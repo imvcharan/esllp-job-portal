@@ -285,25 +285,36 @@ are accepted by the authenticated reports API, but the public web interface
 currently exposes reporting for job listings only. Candidates can download a
 JSON export of their profile, applications and status history, offer details
 and responses, application messages, saved jobs, saved searches, notifications,
-application-document metadata, and deletion requests; storage paths and
-temporary file links are excluded. Deletion requests remain subject to
-superadmin review. When a superadmin approves a request, the candidate is
-anonymized after `ACCOUNT_DELETION_RETENTION_DAYS` (default 30, maximum 365).
+support conversations, reports they submitted, recommendation feedback,
+application-document metadata, premium orders, and deletion requests; storage
+paths and temporary file links are excluded. The export is limited to 1,000
+records per section and 32 MB of private file content before base64 encoding;
+candidates who exceed a limit can contact support for a split export. Deletion
+requests remain subject to superadmin review and are scheduled only after
+approval. When a superadmin approves a request, the candidate is anonymized
+after `ACCOUNT_DELETION_RETENTION_DAYS` (default 30, maximum 365).
 The scheduled worker first removes private profile, resume, and application
 files; a storage failure leaves the request scheduled for retry. It then
-anonymizes the account and application content, removes pending notifications
-and search-index entries, and retains financial records with personal fields
-scrubbed. Document the database provider's actual backup expiry before launch;
-deletion from backups follows that provider's expiry schedule.
+anonymizes the account and application content, removes candidate support
+cases and recommendation records, scrubs reports, removes pending notifications
+and search-index entries, and retains financial and necessary hiring records
+with personal fields scrubbed. Failed processing is retried with backoff.
+Document the database provider's actual backup expiry before launch; deletion
+from backups follows that provider's expiry schedule.
 
 Tax-invoice issuance is intentionally deferred until the seller's legal name,
-address, and GST/tax details are confirmed. The coupon catalog is admin-only;
-checkout redemption is not implemented.
+address, and GST/tax details are confirmed. Candidate premium order history is
+paginated with the optional `page` query parameter; checkout reuses an active
+pending provider order and expires provider-closed or missing orders before
+allowing a replacement checkout. Provider orders expire after 30 minutes;
+pending local rows are marked expired after a 40-minute safety window and
+verified late captures can still be reconciled.
 
 Candidate profile settings include education, work history, skills,
 certifications, salary/location preferences, recruiter visibility, and a
 separate recruiter-contact permission. Resume uploads support PDF/DOCX parsing,
-private version history, and a browser-printable resume builder. Candidates can
+private version history, and a resume builder that can download standalone HTML
+or print to PDF. Candidates can
 see explainable job recommendations and interview details. Optional candidate
 services are available as one-time purchases: resume review (default ₹499),
 30-day profile boost (default ₹299), and career consultation (default ₹1,499).
@@ -322,6 +333,32 @@ profile fields and the current onboarding position through
 Skipping the optional experience/education step is supported, and profile
 visibility remains private by default. Migration
 `1729000000034-CandidateOnboardingProgress` adds the bounded progress field.
+
+Resume text extraction and career assistance are local, deterministic rules
+(`rules-v1`); no resume text or job content is sent to an external AI provider.
+Resume parsing is pattern-based and suggestions must be reviewed by the
+candidate; scanned/image-only PDFs are not OCR-parsed. Candidate job
+recommendations expose their matching reasons, required-skill overlap and gaps,
+and optional preferred-skill overlap. Search suggestions include related role
+titles and normalized skill names. Employers can request job-to-candidate
+matches only for recruiter-visible profiles; ranking uses required skills,
+lower-weight preferred skills, and job-role signals, never private resume text,
+names, or location. Human review records a job-related reason and disposition,
+but does not alter application status or automatically reject candidates.
+These results are advisory. Employer job-description checks and outline
+templates are local suggestions. Interview question drafts include a job
+criterion and review rubric; edit them and use them in an interview guide, not
+as applicant screening questions.
+
+The admin analytics page shows voluntary candidate recommendation feedback and
+employer match-result views and human-review activity for the previous 30 days.
+Feedback is self-selected—not a representative quality or fairness measure;
+review counts are activity, not accuracy measures. Protected attributes are
+not collected for matching; demographic fairness evaluation requires a
+separately approved, privacy-reviewed process. No automated hiring decisions or
+external model-quality claims are enabled. Migration
+`1729000000068-PreferredJobSkillsAndCandidateMatchReviews` adds preferred job
+skills and the employer review records.
 
 Approved employer job managers can bulk import up to 50 jobs at a time from the
 Hiring workspace's CSV template. Imports are validated by the API, saved
@@ -390,27 +427,32 @@ Authentication routes:
 - `POST /api/candidate/profile/resume-versions/:id/restore` — restore a previous resume version as current
 - `DELETE /api/candidate/profile/resume-versions` — delete older history versions while preserving the current resume and files attached to applications
 - `GET /api/employer/applications/:applicationId/resume-url` and `GET /api/employer/applications/:applicationId/documents/:documentId/url` — issue audited, temporary links for files on an application the employer is authorized to access
-- `GET /api/candidate/recommendations` — return explainable job matches based on profile and salary preferences
-- `GET /api/candidate/interviews` — list the candidate's interview schedule and joining details
-- `GET /api/candidate/premium` — available candidate services, order history, and boost status
+- `GET /api/candidate/recommendations` — return explainable job matches based on profile and salary preferences, plus jobs hidden by negative feedback for optional restoration
+- `POST /api/candidate/recommendations/feedback` — record whether a current personalized recommendation was relevant; negative feedback hides it until restored
+- `GET /api/candidate/interviews?page=1&limit=20` — return a bounded schedule with upcoming interviews first, round details, total count, and pagination metadata
+- `PATCH /api/candidate/interviews/:interviewId/response` — accept/decline an invitation or request a new time
+- `GET /api/candidate/premium?page=1` — available candidate services, paginated order history, and boost status
 - `POST /api/candidate/premium/checkout` and `POST /api/candidate/premium/verify` — create and server-verify a one-time Razorpay order
 - `POST /api/billing/razorpay/candidate-webhook` — verify Razorpay `payment.captured` events and reconcile candidate orders when the browser callback cannot finish
 - `GET /api/employer/candidates?q=...` — Boolean-search profiles opted into recruiter visibility using `AND`, `OR`, `NOT`, parentheses, quoted phrases, and implicit `AND`; email/phone are returned only when the candidate also permits contact
+- `GET /api/employer/jobs/:jobId/candidate-matches?page=1&limit=20` — rank recruiter-visible profiles against an owned job using listed skills and role preferences; private resumes are not searched or returned
+- `POST /api/employer/jobs/assistance` — return local description checklist, outline, and interview-question drafts for human review; no content is sent to an external model
 - `POST /api/employer/candidates/:candidateId/resume` — issue a five-minute signed resume link only when that candidate separately opted in; consumes one monthly organization credit per candidate and records an audit event
 - `GET /api/candidate/saved-jobs` — list jobs saved to the authenticated candidate's account
 - `POST /api/candidate/saved-jobs/:jobId` — save a currently published job; safe to retry
 - `DELETE /api/candidate/saved-jobs/:jobId` — remove a saved job
 - `GET|POST /api/candidate/saved-searches` — list or save up to 25 searches, including supported job filters and optional instant email alerts
 - `PATCH|DELETE /api/candidate/saved-searches/:id` — update an owned saved search/alert preference or remove it
-- `GET /api/candidate/applications?page=1&limit=20` — paginated applications as `{ items, total, page, limit }`
+- `GET /api/candidate/applications?page=1&limit=20` — paginated applications as `{ items, total, page, limit, maxPage }`; message history is loaded separately
 - `GET /api/candidate/applications/:jobId` — read that candidate's application as `{ application: ... }`, or `{ application: null }`
-- `POST /api/candidate/applications/:jobId/quick-apply-preference` and `POST /api/candidate/applications/:jobId/quick-apply` — save explicit per-job resume/profile-sharing choices and submit with them only when the role has no questions or requested documents
+- `POST /api/candidate/applications/:jobId/quick-apply-preference` and `POST /api/candidate/applications/:jobId/quick-apply` — save explicit per-job resume/profile-sharing choices and submit with them only when the role has no questions or requested documents; an included resume must have a clean security scan
 - `GET /api/candidate/applications/:jobId/documents` and `POST /api/candidate/applications/:jobId/documents/:documentId` — list or securely upload a job-requested PDF/DOCX before applying; uploads are scanned and private
 - `POST /api/candidate/applications/:jobId` — submit an application with optional note, resume inclusion, profile-sharing choices, and validated answers to employer-defined questions; safe to retry
 - `POST /api/candidate/applications/records/:applicationId/withdraw` — request withdrawal at any active stage; the employer must confirm before the application is withdrawn
 - `POST /api/candidate/applications/records/:applicationId/offer-response` — accept or decline a pending offer before its deadline
-- `GET|POST /api/candidate/applications/records/:applicationId/messages` — read or send text messages on an owned application
-- `GET /api/candidate/notifications?page=1` and `PATCH /api/candidate/notifications/:notificationId/read` — review and mark application, offer, message, and interview notifications read
+- `GET /api/candidate/applications/records/:applicationId/messages?page=1&limit=20` and `POST /api/candidate/applications/records/:applicationId/messages` — load a bounded, paginated thread or send text messages on an owned application
+- `GET /api/candidate/notifications?page=1&limit=25` — return a bounded notification page with an unread count (limit capped at 25)
+- `PATCH /api/candidate/notifications/:notificationId/read` and `PATCH /api/candidate/notifications/read-all` — mark one or all of the signed-in candidate's notifications read
 
 Candidate profile routes require a candidate access token; profile data and files are private by default. Password-based candidate and employer registrations require email-link
 verification first, followed by a phone OTP, before password sign-in. Phone numbers use
@@ -456,6 +498,10 @@ tokens or session revocation. The web client routes candidate/employer accounts
 to their role-specific workspace and admin/superadmin accounts to `/admin/`.
 
 Admin API routes require a bearer access token. `STAFF`, `ADMIN`, and `SUPERADMIN` can manage job listings and view companies and aggregate analytics. Staff cannot access recent platform activity, user controls, or audit logs. Only `SUPERADMIN` can list and create managed accounts, change account roles/status, approve employers, and read audit logs. Superadmins can create employer, staff, or admin accounts (not superadmins); employer accounts start pending approval. Every provisioned account receives a temporary password and is forced to change it before accessing protected portal features. A newly created job is a draft (`isActive: false`) until an authorized user publishes it. Public job search returns active listings only. Admin UI access is gated at the browser and all admin data routes are independently authorization-checked by the API.
+
+The admin overview includes pending job review, open report, company verification, and overdue support-case queues. Job, company, and user tables support server-side pagination and search. Superadmins see separate all-time net sales totals for candidate services and employer subscriptions; currencies are not combined. Email verification is a confirmation of inbox control, not identity verification. Company workspace verification remains a separate review state; the portal does not collect candidate identity documents.
+
+Closing a report requires an internal resolution note describing the action taken or why no action was needed. Featured placements require either a recorded payment reference or a complimentary-authorization reason, and cancellation requires a reason; the placement form records payment references but does not itself verify payment capture. CMS preview uses escaped plain text, and content must pass an independent reviewer before publication.
 
 - `/api/admin/jobs` — list, create, edit, and archive jobs
 - `/api/admin/employers` — list active employer accounts for authorized job assignment
@@ -568,7 +614,16 @@ Razorpay is optional for Free-plan use. To enable paid checkout:
    same `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`.
    Candidate catalog prices are managed in the superadmin Candidate services
    dashboard and are charged as one-time INR payments.
-5. Test subscription and candidate checkouts and webhook delivery in Razorpay test mode against staging
+5. Configure a third Razorpay webhook pointing to
+   `https://<your-domain>/api/billing/razorpay/commercial-webhook`, using the
+   same `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`.
+   Employer one-time product prices are disabled until configured in the admin
+   Commercial controls page. The job-posting charge is available only after
+   moderation approval and when the employer has no included active-job slot.
+   Featured placements use configured per-day pricing. Branding, agency,
+   managed-hiring, and enterprise requests are quote workflows, not automatic
+   charges or a promise of integrations or service delivery.
+6. Test subscription and candidate/employer checkouts and webhook delivery in Razorpay test mode against staging
    before using live keys. Never put API secrets or webhook secrets in browser
    code or commit them.
 
@@ -600,7 +655,7 @@ Useful API routes:
 
 - `GET /api/jobs/options` — public configured job categories, industries, employment/workplace types, and location suggestions
 - `GET /api/jobs?page=1&limit=20` — paginated active jobs as `{ items, total, page, limit, companies }`
-- `GET /api/jobs?q=designer&location=Bengaluru&page=1&limit=20` — search active jobs; category, industry, workplace, employment type, experience, company, salary, freshness, and sorting filters are supported as query parameters
+- `GET /api/jobs?q=designer&location=Bengaluru&page=1&limit=20` — search active jobs; category, industry, workplace, employment type, experience, company, minimum/maximum salary, freshness, and sorting filters are supported as query parameters
 - `GET /api/jobs/:id` — get an active job
 - `GET|PUT /api/candidate/profile` — read or update the signed-in candidate's private profile
 - `POST|DELETE /api/candidate/profile/photo` — upload a cropped photo or remove it
@@ -615,23 +670,44 @@ Useful API routes:
 - `POST /api/reports` — submit a job, company, or user report as a signed-in candidate/employer
 - `GET /api/reports/mine` — list the signed-in reporter's report statuses and moderator-visible updates
 - `GET /api/admin/reports` and `PATCH /api/admin/reports/:id` — staff/admin/superadmin report queue and moderation actions
-- `GET /api/content?type=faq|blog|banner` and `GET /api/content/:slug` — published public content only; bodies are plain text
+- `GET|POST /api/support/cases`, `GET /api/support/cases/:id`, and `POST /api/support/cases/:id/messages` — signed-in candidate/employer support cases, private conversation history, and replies
+- `GET /api/admin/support/cases`, `GET /api/admin/support/cases/:id`, `PATCH /api/admin/support/cases/:id`, and `POST /api/admin/support/cases/:id/messages` — staff/admin/superadmin support queue, assignment, status/priority updates, public replies, and internal notes
+- `GET /api/content?type=faq|blog|banner` and `GET /api/content/:slug` — published public content only; bodies are plain text. FAQ/blog listings accept `page`, `limit`, and blog-only `category`, `q`, and `tag` filters when pagination is requested
 - `GET|POST /api/admin/content`, `PATCH /api/admin/content/:id`, `GET /api/admin/content/:id/revisions`, and `POST /api/admin/content/:id/revisions/:revisionId/restore` — staff/admin/superadmin content editing, scheduled publication, revision history, restore, and audit history
 - `GET /pages/:slug` — server-rendered canonical metadata and escaped plain-text content for published pages, blog posts, and announcements
 - `GET /jobs/categories/:slug` and `GET /jobs/locations/:slug` — taxonomy-driven, server-rendered job discovery pages with canonical metadata; matching pages are included in `/sitemap.xml`
-- `GET /api/admin/privacy-requests` and `PATCH /api/admin/privacy-requests/:id` — superadmin-only candidate deletion-request review queue
-- `GET /api/admin/candidate-premium/products`, `PATCH /api/admin/candidate-premium/products/:key`, `GET /api/admin/candidate-premium/orders`, and `PATCH /api/admin/candidate-premium/orders/:id/fulfillment` — superadmin-only candidate service pricing and fulfillment controls
+- `GET /api/admin/privacy-requests` and `PATCH /api/admin/privacy-requests/:id` — superadmin-only candidate deletion-request review queue with approve-and-schedule, review, and defer actions
+- `GET /api/admin/candidate-premium/products`, `PATCH /api/admin/candidate-premium/products/:key`, `GET /api/admin/candidate-premium/orders`, and `PATCH /api/admin/candidate-premium/orders/:id/fulfillment` — billing-permission-gated candidate service pricing and fulfillment controls
+- `GET /api/employer/commercial/products`, `/orders`, `/requests`; `POST /api/employer/commercial/job-posting/checkout`, `/featured/checkout`, `/verify`, `/requests`; `PATCH /api/employer/commercial/requests/:id/respond` — employer one-time product checkout and service quote workflows
+- `POST /api/billing/razorpay/commercial-webhook` — verify and reconcile captured employer one-time payments
+- `GET /api/admin/commercial/products`, `/revenue`, `/requests`; `PATCH /api/admin/commercial/products/:key`, `/requests/:id` — billing-permission-gated pricing and quote management
+- `GET /api/admin/employer-commercial/action-required` and `POST /api/admin/employer-commercial/orders/:id/retry-fulfillment` — billing-permission-gated recovery for captured orders whose delivery needs review
+- `POST /api/candidate/premium/checkout` accepts an optional `couponCode`; coupons are one-time candidate-service discounts and cannot be applied to employer subscriptions
+- `GET|POST|PATCH /api/admin/commercial/coupons`, `GET|POST /api/admin/commercial/refunds`, `PATCH /api/admin/commercial/refunds/:id`, `POST /api/admin/commercial/reconcile/payment`, and `POST /api/admin/commercial/refunds/:id/reconcile` — billing-permission-gated coupon, refund, and provider reconciliation controls
+- `POST /api/admin/commercial/invoices/access` — retrieve a trusted provider invoice link for a locally recorded payment
+- `GET /api/admin/permissions`, `GET /api/admin/permissions/mine`, and `PATCH /api/admin/permissions/roles/:role` — superadmin-managed Staff/Admin permissions; superadmins retain full access
+- `POST /api/admin/exports` — records permitted CSV exports by export type and row count before the browser download
 
-The public homepage fetches published jobs from `/api/jobs` and includes URL-addressable search results and job detail views. Search, filters, sorting, and pagination are applied by the API, and clients receive bounded result pages. If an unfiltered request succeeds but the database has no published jobs, clearly labeled sample listings are shown as read-only previews. API errors are surfaced rather than silently presented as live data. Signed-in candidates save published jobs and searches to their account; guest and preview saves remain browser-local and are offered for sync at sign-in. Candidates choose whether to attach a resume or share a profile when applying, track the full status history, request withdrawal at any active stage, and may reapply after the employer confirms withdrawal while the job remains open. They can review and respond to employer-entered offer summaries before expiry and message the hiring team with text-only messages. Interview scheduling and cancellation appear in the candidate notification center. Employers review organization-owned job applications; status changes are audited in the application timeline and emailed when the candidate has enabled status notifications. Public share pages at `/share/jobs/:id` provide canonical metadata and `JobPosting` structured data. Category and location pages use the configured taxonomies and display matching published jobs; `/sitemap.xml` includes these pages when matching jobs exist, and `/robots.txt` references the sitemap. Set `PUBLIC_APP_URL` to the site's canonical absolute HTTP(S) origin for these endpoints and matching-job email links.
+The public homepage fetches published jobs from `/api/jobs` and includes URL-addressable search results and job detail views. Search, filters, sorting, and pagination are applied by the API, and clients receive bounded result pages. If an unfiltered request succeeds but the database has no published jobs, clearly labeled sample listings are shown as read-only previews. API errors are surfaced rather than silently presented as live data. Signed-in candidates save published jobs and searches to their account; guest and preview saves remain browser-local and are offered for sync at sign-in. Candidates choose whether to attach a resume or share a profile when applying, track the full status history, request withdrawal at any active stage, and may reapply after the employer confirms withdrawal while the job remains open. They can review and respond to employer-entered offer summaries before expiry and message the hiring team with text-only messages; application pages load bounded conversation pages on demand. Interview scheduling and cancellation appear in the candidate notification center, which displays unread counts and supports marking all notifications read. The candidate dashboard loads each summary independently so one unavailable service does not hide successful data or strand recommendations and career services. Employers review organization-owned job applications; status changes are audited in the application timeline and emailed when the candidate has enabled status notifications. Public share pages at `/share/jobs/:id` provide canonical metadata and `JobPosting` structured data. Category and location pages use the configured taxonomies and display matching published jobs; `/sitemap.xml` includes these pages when matching jobs exist, and `/robots.txt` references the sitemap. Set `PUBLIC_APP_URL` to the site's canonical absolute HTTP(S) origin for these endpoints and matching-job email links.
 
 The admin Website content page manages public pages, FAQs, blog entries, and
-announcements. New items are drafts until explicitly published. Public page and
+structured banners. New items are drafts; authors submit them for review, and
+only a different staff/admin/superadmin account can approve them. Editing
+published content returns it to draft and requires a new review. Global SEO
+defaults are editable in the same page. Banners have a configured placement,
+image URL and descriptive alt text, optional paired CTA label/destination, and
+can be scheduled like other content. Banner URLs are restricted to HTTP(S) or
+site-relative paths. Public page and
 blog links use `#content/:slug` in the SPA and `/pages/:slug` for a server-rendered
-shareable page; FAQ and blog collections use `#faqs` and `#blog`. Published
-pages and blog entries are included in `/sitemap.xml`. Content bodies are plain
-text and are escaped in both web renderers; rich text, media uploads, and legal
-review workflows are not included yet. Staff, admins, and
-superadmins can schedule publication using the content editor's local time;
+shareable page; FAQ and blog collections use `#faqs` and `#blog`, with bounded
+pagination and blog category, text, and tag filters. Blog entries support a
+category, author, and up to 20 tags. A public page using the reserved slug
+`about`, `contact`, `privacy`, or `terms` overrides its built-in overview.
+Published pages and blog entries are included in `/sitemap.xml`. Content bodies
+are plain text and are escaped in both web renderers; rich text, media uploads,
+and a formal legal approval workflow are not included. The built-in Privacy and
+Terms copy remains provisional and requires business-specific review. Staff,
+admins, and superadmins can schedule publication using the content editor's local time;
 scheduled items remain hidden from public APIs, canonical pages, and the sitemap
 until that time. Each create, edit, publish, and restore saves an immutable
 content snapshot; editors can inspect the recent 100 revisions and restore one
@@ -642,7 +718,38 @@ tables on application startup. Migration
 `1729000000051-SeedDefaultFaqAndBlogContent` adds published starter FAQs and
 career/hiring articles when their slugs do not already exist. These entries are
 editable in the admin Website content page; the migration does not overwrite
-existing content.
+existing content. Migration
+`1729000000066-ContentResourceMetadata` adds category, author, and tag metadata
+to content and revision records. Migration
+`1729000000071-CmsEditorialSeoBannersEmailVersions` adds independent review
+metadata, structured banner fields, global SEO defaults, and version history for
+email templates while preserving existing published content.
+
+Migration
+`1729000000072-BillingReconciliationAndCouponRedemptions` adds refund-provider
+tracking and expiring coupon reservations. Coupons apply only to candidate
+one-time services; employer subscription coupons are not supported. Candidate
+checkout reserves a coupon against its configured limit and passes the same
+reservation expiry to Razorpay. Refund approval requires a different reviewer and submits a
+provider refund; ambiguous outcomes remain in processing until an administrator
+reconciles them, and are never blindly retried. Payment reconciliation compares
+the provider amount, currency, status, and processed refunds against the local
+ledger without changing payment amounts. Superadmins can access provider
+invoices from candidate and employer payment records.
+
+Migration
+`1729000000073-ConfigurableAdminRolePermissions` seeds the Staff/Admin
+permission matrix. Superadmins always retain full access; the matrix gates
+job moderation, employer verification, reports, support, CMS, analytics,
+operations, notifications, and billing. Billing is off by default and can be
+granted only to Admin by a superadmin; operations are also restricted to Admin.
+CSV exports are audited by type and row count before the browser downloads them.
+
+Superadmins can edit plain-text notification email templates. Saves and resets
+require an audit reason; missing required placeholders and unsupported tokens
+are rejected. Preview accepts sample values and reports missing template tokens
+or sample values explicitly; preview is text-only and does not send email.
+Template versions retain the saved copy, actor, timestamp, and change reason.
 
 ## Production build
 
@@ -657,12 +764,14 @@ Configure `DATABASE_URL` or `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `
 
 Candidate photo and resume uploads require Supabase Storage in addition to the PostgreSQL database:
 
-1. In Supabase Storage, create a bucket named `candidate-private` and keep it **private**. Do not add public read policies.
+1. In Supabase Storage, create a bucket named `candidate-private` and keep it **private**. Do not add public read policies. The API checks the bucket's `public` flag before uploads and signed-link creation; a public bucket fails closed. This check cannot inspect custom PostgreSQL RLS policies, so also verify in the Supabase Storage Policies page that no `anon`/`public` policy grants reads on `storage.objects`.
 2. Set the bucket file-size limit to at least 8 MB and allow only `image/webp`, `application/pdf`, and `application/vnd.openxmlformats-officedocument.wordprocessingml.document`.
 3. Configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the server's environment. Use a newly generated, server-only service-role secret; never put it in `public/`, a browser variable, or committed files. `SUPABASE_CANDIDATE_BUCKET` is optional and defaults to `candidate-private`.
-4. Configure a reachable ClamAV `clamd` TCP service using `CLAMAV_HOST` and optional `CLAMAV_PORT` (default `3310`). Keep the scanner on a private network accessible only to the API. Production uploads fail closed if the scanner is missing or unavailable; detected files are rejected before storage. Photos are decoded, normalized and resized by the API; PDF/DOCX resumes are limited to 8 MB and parsed with bounded extraction. New files are recorded as clean only after scanning succeeds. Existing files are marked pending during migration and cannot be shared until a background worker scans them successfully. The worker also keeps at most 20 resume versions, expires unattached application-document uploads after 30 days, and retries object deletion through a durable cleanup queue. Files attached to submitted applications are retained until the application/account is deleted. Removing a current resume unlinks it from the profile but preserves its history; candidates can separately delete older versions. The API issues signed links on demand; links expire after five minutes and are not cached by the API. Scanned PDFs without selectable text need OCR and are rejected.
+4. Configure a reachable ClamAV `clamd` TCP service using `CLAMAV_HOST` and optional `CLAMAV_PORT` (default `3310`). Keep the scanner on a private network accessible only to the API. Production uploads fail closed if the scanner is missing or unavailable; detected files are rejected before storage. Photos are decoded, normalized and resized by the API. PDF/DOCX uploads are limited to 8 MB; DOCX archives are checked for unsafe paths and bounded expansion, while resume text extraction runs in a worker thread with a 15-second deadline, 128 MB old-generation heap limit, and at most two concurrent parses per API process. New files are recorded as clean only after scanning succeeds. Existing files are marked pending during migration and cannot be shared until a background worker scans them successfully. The worker also keeps at most 20 resume versions, backfills content hashes for existing versions for duplicate detection, expires unattached application-document uploads after 30 days, and retries object deletion through a durable cleanup queue. Files attached to submitted applications are retained until the application/account is deleted. Re-uploading identical resume bytes reuses the existing version and makes it current. Removing a current resume unlinks it from the profile but preserves its history; candidates can separately delete older versions. The API issues signed links on demand; links expire after five minutes and are not cached by the API. Scanned PDFs without selectable text need OCR and are rejected.
 
 The candidate profile response can include section-based resume suggestions for skills, experience, and education. These heuristics only prefill the candidate's editable form; nothing changes on the server until the candidate reviews and saves. They are not AI-generated and may miss or misread resume content.
+
+The resume builder previews current edits, downloads a standalone HTML copy, and supports browser print/save-as-PDF. It does not store a separate generated resume file. Email and phone are excluded from generated copies unless the candidate opts in.
 
 The profile/photo and profile/resume upload and delete endpoints require an authenticated candidate account. A resume is **not** automatically attached to an application; candidates choose whether to include it for each submission. Employer application access is restricted to assigned jobs. Resume versions and application documents are requested through authorized API routes that issue a short-lived URL only when the user opens a file. Recruiter-directory resume access is a separate candidate opt-in, requires the candidate to remain discoverable, spends one admin-configured monthly organization credit per candidate, and is audited; each resulting signed link expires after five minutes. Replacing/removing a resume does not invalidate an older resume already attached to an application. Avoid configuring a public bucket or sharing the service-role key.
 

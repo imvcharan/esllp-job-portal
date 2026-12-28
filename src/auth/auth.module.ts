@@ -24,6 +24,7 @@ import {
 } from "./superadmin-mfa.entity";
 import { SuperadminMfaService } from "./superadmin-mfa.service";
 import { InfrastructureModule } from "../infrastructure/infrastructure.module";
+import { AdminPermissionsController } from "./admin-permissions.controller";
 
 const localDevelopmentSecret =
   "local-development-only-secret-change-before-deploying-2026";
@@ -53,7 +54,7 @@ const localDevelopmentSecret =
     TwilioConfigurationModule,
     InfrastructureModule,
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, AdminPermissionsController],
   providers: [
     AuthService,
     EmailDeliveryService,

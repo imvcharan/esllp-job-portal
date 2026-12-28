@@ -2,6 +2,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsOptional,
   IsString,
   Max,
@@ -15,6 +16,7 @@ const sortOptions = ["newest", "salary", "title"];
 
 export class CreateCandidateSavedSearchDto {
   @IsString()
+  @IsNotEmpty()
   @MaxLength(100)
   name!: string;
 
@@ -67,6 +69,12 @@ export class CreateCandidateSavedSearchDto {
   @Min(0)
   @Max(2_000_000_000)
   minimumSalary?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(2_000_000_000)
+  maximumSalary?: number;
 
   @IsOptional()
   @IsIn(JOB_SALARY_CURRENCIES)

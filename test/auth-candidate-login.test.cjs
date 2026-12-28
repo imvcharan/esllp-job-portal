@@ -593,6 +593,31 @@ test("candidate registration reports when verification email delivery fails", as
   assert.doesNotMatch(result.message, /link we sent/);
 });
 
+test("production verification links cannot point to localhost", () => {
+  const previousEnvironment = process.env.NODE_ENV;
+  const previousPublicUrl = process.env.PUBLIC_APP_URL;
+  process.env.NODE_ENV = "production";
+  process.env.PUBLIC_APP_URL = "http://localhost:3000";
+  const { service } = createService(null);
+
+  try {
+    assert.throws(
+      () => service.buildAccountLink("verify-email", "test-token", "user@example.test"),
+      /deployed public domain/,
+    );
+    process.env.PUBLIC_APP_URL = "https://esllp.example";
+    assert.match(
+      service.buildAccountLink("verify-email", "test-token", "user@example.test"),
+      /^https:\/\/esllp\.example\/#verify-email\?token=test-token&email=user%40example\.test$/,
+    );
+  } finally {
+    if (previousEnvironment === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousEnvironment;
+    if (previousPublicUrl === undefined) delete process.env.PUBLIC_APP_URL;
+    else process.env.PUBLIC_APP_URL = previousPublicUrl;
+  }
+});
+
 test("email resend surfaces delivery failures instead of reporting a false success", async () => {
   const account = {
     ...candidate,

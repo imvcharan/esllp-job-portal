@@ -19,6 +19,9 @@ export class CreateFeaturedPlacementDto {
   @IsIn(["homepage", "search", "email"])
   placementType!: "homepage" | "search" | "email";
 
+  @IsIn(["paid_reference", "complimentary"])
+  fundingType!: "paid_reference" | "complimentary";
+
   @IsDateString()
   @Matches(/(?:Z|[+-]\d{2}:\d{2})$/)
   startsAt!: string;
@@ -31,4 +34,9 @@ export class CreateFeaturedPlacementDto {
   @IsString()
   @MaxLength(100)
   paymentReference?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  complimentaryReason?: string | null;
 }

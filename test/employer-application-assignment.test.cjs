@@ -9,12 +9,19 @@ const {
 const {
   OrganizationMemberRole,
 } = require("../dist/employers/organization-member.entity.js");
+const {
+  CandidateApplication,
+} = require("../dist/users/candidate-application.entity.js");
+const {
+  EmployerOrganizationMember,
+} = require("../dist/employers/organization-member.entity.js");
 
 function createService({ role = OrganizationMemberRole.RECRUITER, member }) {
   const application = {
     id: 20,
     assignedToUserId: null,
     assignedTo: null,
+    job: { title: "Engineer" },
   };
   const audits = [];
   let membershipQuery;
@@ -36,6 +43,10 @@ function createService({ role = OrganizationMemberRole.RECRUITER, member }) {
       queryCalls.push(["andWhere", ...args]);
       return this;
     },
+    setLock(...args) {
+      queryCalls.push(["setLock", ...args]);
+      return this;
+    },
     getOne: async () => application,
   };
   const service = Object.create(EmployersService.prototype);
@@ -43,15 +54,29 @@ function createService({ role = OrganizationMemberRole.RECRUITER, member }) {
     organization: { id: 5 },
     membership: { role },
   });
-  service.applications = {
+  const applicationRepository = {
     createQueryBuilder: () => queryBuilder,
     save: async (value) => value,
   };
-  service.members = {
+  const memberRepository = {
     findOne: async (query) => {
       membershipQuery = query;
       return member;
     },
+  };
+  const notificationRepository = {
+    create: (value) => value,
+    save: async () => undefined,
+  };
+  service.dataSource = {
+    transaction: async (callback) =>
+      callback({
+        getRepository(entity) {
+          if (entity === CandidateApplication) return applicationRepository;
+          if (entity === EmployerOrganizationMember) return memberRepository;
+          return notificationRepository;
+        },
+      }),
   };
   service.auditService = {
     record: async (entry) => audits.push(entry),

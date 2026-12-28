@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { currentJobDeadlineDate } from '../jobs/job.constants';
 import { Job } from '../jobs/job.entity';
 import { CandidateSavedJob } from './candidate-saved-job.entity';
 import { AuditService } from '../audit/audit.service';
@@ -17,6 +18,7 @@ export class CandidateSavedJobsService {
   ) {}
 
   async list(user: AuthenticatedUser) {
+    const today = currentJobDeadlineDate();
     const savedJobs = await this.savedJobsRepository
       .createQueryBuilder('saved')
       .innerJoinAndSelect('saved.job', 'job')
@@ -26,6 +28,9 @@ export class CandidateSavedJobsService {
 
     return savedJobs.map(({ job, createdAt }) => ({
       ...job,
+      isActive:
+        job.isActive &&
+        (!job.applicationDeadline || job.applicationDeadline >= today),
       savedAt: createdAt,
     }));
   }
@@ -35,7 +40,11 @@ export class CandidateSavedJobsService {
       id: jobId,
       isActive: true,
     });
-    if (!job) {
+    if (
+      !job ||
+      (job.applicationDeadline &&
+        job.applicationDeadline < currentJobDeadlineDate())
+    ) {
       throw new NotFoundException(`Published job ${jobId} was not found`);
     }
 

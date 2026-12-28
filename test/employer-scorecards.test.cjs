@@ -5,6 +5,12 @@ const {
   NotFoundException,
 } = require("@nestjs/common");
 const { EmployersService } = require("../dist/employers/employers.service.js");
+const {
+  CandidateApplication,
+} = require("../dist/users/candidate-application.entity.js");
+const {
+  EmployerApplicationScorecard,
+} = require("../dist/employers/employer-application-scorecard.entity.js");
 
 function createService({ organizationId = 21 } = {}) {
   const audits = [];
@@ -14,16 +20,41 @@ function createService({ organizationId = 21 } = {}) {
     membership: { role: "recruiter" },
   });
   service.requireRole = () => undefined;
-  service.applications = {
-    findOne: async () => ({
+  const application = {
       id: 5,
       job: { organizationId },
+  };
+  const applicationRepository = {
+    createQueryBuilder: () => ({
+      innerJoin() {
+        return this;
+      },
+      where() {
+        return this;
+      },
+      andWhere() {
+        return this;
+      },
+      setLock() {
+        return this;
+      },
+      getOne: async () => (organizationId === 21 ? application : null),
     }),
   };
-  service.scorecards = {
+  const scorecardRepository = {
     findOneBy: async () => null,
     create: (value) => value,
     save: async (value) => ({ id: 17, ...value }),
+  };
+  service.dataSource = {
+    transaction: async (callback) =>
+      callback({
+        getRepository(entity) {
+          return entity === CandidateApplication
+            ? applicationRepository
+            : scorecardRepository;
+        },
+      }),
   };
   service.auditService = {
     record: async (entry) => audits.push(entry),
@@ -37,7 +68,12 @@ test("employer scorecard saves private ratings, recommendation, and an audit eve
     { id: 8 },
     5,
     {
-      scores: { Skills: 5, "Role fit": 4 },
+      scores: {
+        Skills: 5,
+        Experience: 4,
+        Communication: 4,
+        "Role fit": 4,
+      },
       recommendation: "yes",
       notes: "Strong evidence in the interview.",
     },
@@ -45,7 +81,12 @@ test("employer scorecard saves private ratings, recommendation, and an audit eve
 
   assert.equal(saved.organizationId, 21);
   assert.equal(saved.reviewerUserId, 8);
-  assert.deepEqual(saved.scores, { Skills: 5, "Role fit": 4 });
+  assert.deepEqual(saved.scores, {
+    Skills: 5,
+    Experience: 4,
+    Communication: 4,
+    "Role fit": 4,
+  });
   assert.equal(saved.recommendation, "yes");
   assert.equal(audits[0].action, "employer.application_scorecard_saved");
 });
@@ -66,7 +107,15 @@ test("scorecards reject invalid ratings and applications from other companies", 
     foreignCompany.service.saveApplicationScorecard(
       { id: 8 },
       5,
-      { scores: { Skills: 4 }, recommendation: "yes" },
+      {
+        scores: {
+          Skills: 4,
+          Experience: 4,
+          Communication: 4,
+          "Role fit": 4,
+        },
+        recommendation: "yes",
+      },
     ),
     NotFoundException,
   );

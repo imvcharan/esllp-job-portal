@@ -1510,6 +1510,14 @@ export class AuthService {
         "PUBLIC_APP_URL must use HTTPS in production.",
       );
     }
+    if (
+      process.env.NODE_ENV === "production" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(baseUrl.hostname)
+    ) {
+      throw new ServiceUnavailableException(
+        "PUBLIC_APP_URL must use the deployed public domain for account links in production.",
+      );
+    }
     const parameters = new URLSearchParams({ token });
     if (email) parameters.set("email", email);
     baseUrl.hash = `#${action}?${parameters.toString()}`;

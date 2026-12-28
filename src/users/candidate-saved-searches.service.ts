@@ -7,6 +7,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { AuthenticatedUser } from "../auth/auth.types";
 import { Job } from "../jobs/job.entity";
+import { matchesJobExperienceLevel } from "../jobs/job-experience-filter";
 import {
   CandidateSavedSearch,
   CandidateSavedSearchFilters,
@@ -31,21 +32,30 @@ export class CandidateSavedSearchesService {
   }
 
   async create(user: AuthenticatedUser, dto: CreateCandidateSavedSearchDto) {
-    const count = await this.savedSearchesRepository.countBy({
-      userId: user.id,
-    });
-    if (count >= 25) {
-      throw new BadRequestException("You can save up to 25 searches.");
-    }
-    const savedSearch = await this.savedSearchesRepository.save(
-      this.savedSearchesRepository.create({
-        userId: user.id,
-        name: dto.name.trim(),
-        query: dto.query?.trim() ?? "",
-        location: dto.location?.trim() ?? "",
-        filters: this.toFilters(dto),
-        emailAlerts: dto.emailAlerts ?? false,
-      }),
+    const name = this.validateSearchName(dto.name);
+    this.validateSalaryRange(dto.minimumSalary, dto.maximumSalary);
+    const savedSearch = await this.savedSearchesRepository.manager.transaction(
+      async (manager) => {
+        await manager.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+          [`candidate-saved-search-limit:${user.id}`],
+        );
+        const repository = manager.getRepository(CandidateSavedSearch);
+        const count = await repository.countBy({ userId: user.id });
+        if (count >= 25) {
+          throw new BadRequestException("You can save up to 25 searches.");
+        }
+        return repository.save(
+          repository.create({
+            userId: user.id,
+            name,
+            query: dto.query?.trim() ?? "",
+            location: dto.location?.trim() ?? "",
+            filters: this.toFilters(dto),
+            emailAlerts: dto.emailAlerts ?? false,
+          }),
+        );
+      },
     );
     await this.auditService.record({
       actorUserId: user.id,
@@ -63,33 +73,40 @@ export class CandidateSavedSearchesService {
     dto: UpdateCandidateSavedSearchDto,
   ) {
     const savedSearch = await this.findOwned(user, id);
-    if (dto.name !== undefined) savedSearch.name = dto.name.trim();
+    if (dto.name !== undefined)
+      savedSearch.name = this.validateSearchName(dto.name);
     if (dto.query !== undefined) savedSearch.query = dto.query.trim();
     if (dto.location !== undefined) savedSearch.location = dto.location.trim();
     if (dto.emailAlerts !== undefined)
       savedSearch.emailAlerts = dto.emailAlerts;
-    if (
-      dto.workplaceType !== undefined ||
-      dto.employmentType !== undefined ||
-      dto.category !== undefined ||
-      dto.industry !== undefined ||
-      dto.skill !== undefined ||
-      dto.experience !== undefined ||
-      dto.company !== undefined ||
-      dto.minimumSalary !== undefined ||
-      dto.salaryCurrency !== undefined ||
-      dto.salaryPeriod !== undefined ||
-      dto.freshnessDays !== undefined ||
-      dto.sort !== undefined
-    ) {
-      savedSearch.filters = {
-        ...savedSearch.filters,
-        ...this.toFilters(dto),
-      };
-      if (dto.skill !== undefined && !dto.skill.trim()) {
-        delete savedSearch.filters.skill;
-      }
+    const filterValues: Array<
+      [keyof CandidateSavedSearchFilters, string | number | null | undefined]
+    > = [
+      ["workplaceType", dto.workplaceType],
+      ["employmentType", dto.employmentType],
+      ["category", dto.category],
+      ["industry", dto.industry],
+      ["skill", dto.skill],
+      ["experience", dto.experience],
+      ["company", dto.company],
+      ["minimumSalary", dto.minimumSalary],
+      ["maximumSalary", dto.maximumSalary],
+      ["salaryCurrency", dto.salaryCurrency],
+      ["salaryPeriod", dto.salaryPeriod],
+      ["freshnessDays", dto.freshnessDays],
+      ["sort", dto.sort],
+    ];
+    const filterUpdates = this.toFilters(dto);
+    const nextFilters = { ...savedSearch.filters };
+    Object.assign(nextFilters, filterUpdates);
+    for (const [field, value] of filterValues) {
+      if (value === null || value === "") delete nextFilters[field];
     }
+    savedSearch.filters = nextFilters;
+    this.validateSalaryRange(
+      nextFilters.minimumSalary,
+      nextFilters.maximumSalary,
+    );
     const saved = await this.savedSearchesRepository.save(savedSearch);
     await this.auditService.record({
       actorUserId: user.id,
@@ -123,21 +140,27 @@ export class CandidateSavedSearchesService {
     });
     const title = job.title.toLocaleLowerCase();
     const company = job.company.toLocaleLowerCase();
+    const description = (job.description ?? "").toLocaleLowerCase();
+    const skills = (job.skills ?? []).map((skill) => skill.toLocaleLowerCase());
     const location = job.location.toLocaleLowerCase();
     return searches.filter((search) => {
       const filters = search.filters;
-      const query = search.query.trim().toLocaleLowerCase();
-      const roleMatches =
-        !query ||
-        title.includes(query) ||
-        company.includes(query) ||
-        Boolean(job.description?.toLocaleLowerCase().includes(query)) ||
-        (job.skills ?? []).some((skill) =>
-          skill.toLocaleLowerCase().includes(query),
-        );
-      const locationMatches =
-        !search.location ||
-        location.includes(search.location.toLocaleLowerCase());
+      const queryTerms = search.query
+        .trim()
+        .toLocaleLowerCase()
+        .split(/\s+/)
+        .filter(Boolean);
+      const roleMatches = queryTerms.every((term) =>
+        [title, company, description, ...skills].some((value) =>
+          value.includes(term),
+        ),
+      );
+      const remoteLocationSearch =
+        search.location.trim().toLocaleLowerCase() === "remote";
+      const locationMatches = remoteLocationSearch
+        ? job.workplaceType === "remote"
+        : !search.location ||
+          location.includes(search.location.toLocaleLowerCase());
       const workplaceMatches =
         !filters.workplaceType || filters.workplaceType === job.workplaceType;
       const employmentMatches =
@@ -153,39 +176,34 @@ export class CandidateSavedSearchesService {
         (job.skills ?? []).some((skill) =>
           skill.toLocaleLowerCase().includes(skillFilter),
         );
-      const years = job.experience?.match(/\d+/g)?.map(Number) ?? [];
       const experienceMatches =
         !filters.experience ||
-        (filters.experience === "early" &&
-          years.length > 0 &&
-          Math.min(...years) <= 2) ||
-        (filters.experience === "mid" &&
-          years.length > 0 &&
-          Math.min(...years) <= 5 &&
-          (years.length > 1
-            ? Math.max(...years) >= 3
-            : job.experience?.includes("+") || years[0] >= 3)) ||
-        (filters.experience === "senior" &&
-          years.length > 0 &&
-          (years.length > 1
-            ? Math.max(...years) >= 5
-            : job.experience?.includes("+") || years[0] >= 5));
+        matchesJobExperienceLevel(job.experience, filters.experience);
       const companyMatches =
         !filters.company || filters.company.toLocaleLowerCase() === company;
-      const salaryCurrency = filters.minimumSalary
+      const hasSalaryFilter =
+        filters.minimumSalary !== undefined ||
+        filters.maximumSalary !== undefined;
+      const salaryCurrency = hasSalaryFilter
         ? (filters.salaryCurrency ?? "INR")
         : filters.salaryCurrency;
-      const salaryPeriod = filters.minimumSalary
+      const salaryPeriod = hasSalaryFilter
         ? (filters.salaryPeriod ?? "year")
         : filters.salaryPeriod;
       const salaryUnitMatches =
         (!salaryCurrency || salaryCurrency === job.salaryCurrency) &&
         (!salaryPeriod || salaryPeriod === job.salaryPeriod);
+      const advertisedMaximum = job.salaryMax ?? job.salaryMin;
+      const advertisedMinimum = job.salaryMin ?? job.salaryMax;
       const salaryMatches =
-        !filters.minimumSalary ||
-        (salaryUnitMatches &&
-          job.salaryMin !== null &&
-          job.salaryMin >= filters.minimumSalary);
+        (!hasSalaryFilter ||
+          (salaryUnitMatches &&
+            advertisedMaximum !== null &&
+            advertisedMinimum !== null &&
+            (filters.minimumSalary === undefined ||
+              advertisedMaximum >= filters.minimumSalary) &&
+            (filters.maximumSalary === undefined ||
+              advertisedMinimum <= filters.maximumSalary)));
       const freshnessMatches =
         !filters.freshnessDays ||
         job.createdAt.getTime() >=
@@ -241,19 +259,38 @@ export class CandidateSavedSearchesService {
           }
         : {}),
       ...(dto.company?.trim() ? { company: dto.company.trim() } : {}),
-      ...(dto.minimumSalary !== undefined
+      ...(dto.minimumSalary !== undefined && dto.minimumSalary !== null
         ? { minimumSalary: dto.minimumSalary }
+        : {}),
+      ...(dto.maximumSalary !== undefined && dto.maximumSalary !== null
+        ? { maximumSalary: dto.maximumSalary }
         : {}),
       ...(dto.salaryCurrency
         ? { salaryCurrency: dto.salaryCurrency }
         : {}),
       ...(dto.salaryPeriod ? { salaryPeriod: dto.salaryPeriod } : {}),
-      ...(dto.freshnessDays !== undefined
+      ...(dto.freshnessDays !== undefined && dto.freshnessDays !== null
         ? { freshnessDays: dto.freshnessDays }
         : {}),
       ...(dto.sort
         ? { sort: dto.sort as CandidateSavedSearchFilters["sort"] }
         : {}),
     };
+  }
+
+  private validateSalaryRange(minimum?: number, maximum?: number): void {
+    if (minimum !== undefined && maximum !== undefined && maximum < minimum) {
+      throw new BadRequestException(
+        "Maximum salary cannot be lower than minimum salary.",
+      );
+    }
+  }
+
+  private validateSearchName(name: string): string {
+    const normalized = name.trim();
+    if (!normalized) {
+      throw new BadRequestException("Search name cannot be empty.");
+    }
+    return normalized;
   }
 }

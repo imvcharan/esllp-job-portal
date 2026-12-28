@@ -21,6 +21,58 @@ function createService(initial = []) {
       repository.lastFind = query;
       return entries;
     },
+    findAndCount: async (query) => {
+      repository.lastFindAndCount = query;
+      const matched = entries.filter(
+        (entry) =>
+          entry.type === query.where.type &&
+          entry.isPublished === query.where.isPublished &&
+          (!query.where.category || entry.category === query.where.category),
+      );
+      return [
+        matched.slice(query.skip, query.skip + query.take),
+        matched.length,
+      ];
+    },
+    createQueryBuilder: () => {
+      const builder = {
+        whereCalls: [],
+        select() {
+          return this;
+        },
+        where() {
+          return this;
+        },
+        andWhere(...args) {
+          this.whereCalls.push(args);
+          return this;
+        },
+        addOrderBy() {
+          return this;
+        },
+        orderBy() {
+          return this;
+        },
+        skip(value) {
+          this.skipValue = value;
+          return this;
+        },
+        take(value) {
+          this.takeValue = value;
+          return this;
+        },
+        async getRawMany() {
+          return [...new Set(entries.map((entry) => entry.category).filter(Boolean))]
+            .sort()
+            .map((category) => ({ category }));
+        },
+        async getManyAndCount() {
+          return [entries.slice(this.skipValue, this.skipValue + this.takeValue), entries.length];
+        },
+      };
+      repository.lastQueryBuilder = builder;
+      return builder;
+    },
     findOne: async (query) => {
       repository.lastFindOne = query;
       if (query.where.id !== undefined) {
@@ -129,6 +181,147 @@ test("public content queries filter drafts and optional content type", async () 
   assert.equal(repository.lastFind.take, 100);
 });
 
+test("content slug history resolves a published replacement for old links", async () => {
+  const { service, repository } = createService();
+  repository.createQueryBuilder = () => ({
+    innerJoin() {
+      return this;
+    },
+    select() {
+      return this;
+    },
+    where() {
+      return this;
+    },
+    andWhere() {
+      return this;
+    },
+    orderBy() {
+      return this;
+    },
+    async getRawOne() {
+      return { slug: "new-guide" };
+    },
+  });
+
+  assert.equal(await service.findPublishedSlugRedirect("old-guide"), "new-guide");
+});
+
+test("reserved informational slugs cannot be reassigned to another CMS type", async () => {
+  const { service, entries, repository } = createService([
+    {
+      id: 8,
+      type: ContentType.PAGE,
+      slug: "about",
+      title: "About",
+      body: "Content",
+      isPublished: true,
+      reviewStatus: "published",
+    },
+  ]);
+  await assert.rejects(
+    service.update(12, 8, { slug: "new-about" }),
+    /must keep their reserved slug/,
+  );
+  assert.equal(entries[0].slug, "about");
+  await assert.rejects(
+    service.create(12, {
+      type: ContentType.BLOG,
+      slug: "about",
+      title: "About",
+      body: "Content",
+    }),
+    /only be used by public pages/,
+  );
+  assert.equal(repository.lastFindOne.where.id, 8);
+});
+
+test("public content pages return bounded pages and available blog categories", async () => {
+  const entries = Array.from({ length: 12 }, (_, index) => ({
+    id: index + 1,
+    type: ContentType.BLOG,
+    category: index < 6 ? "Career advice" : "Job search",
+    isPublished: true,
+  }));
+  const { service, repository } = createService(entries);
+
+  const result = await service.listPublishedPage(
+    ContentType.BLOG,
+    2,
+    5,
+    "Career advice",
+  );
+
+  assert.equal(result.page, 2);
+  assert.equal(result.limit, 5);
+  assert.equal(result.total, 6);
+  assert.equal(result.items.length, 1);
+  assert.deepEqual(result.categories, ["Career advice", "Job search"]);
+  assert.equal(repository.lastFindAndCount.skip, 5);
+  assert.equal(repository.lastFindAndCount.take, 5);
+});
+
+test("public content pagination rejects invalid page sizes and FAQ categories", async () => {
+  const { service } = createService();
+  await assert.rejects(
+    service.listPublishedPage(ContentType.FAQ, 0),
+    /positive whole number/,
+  );
+  await assert.rejects(
+    service.listPublishedPage(ContentType.FAQ, 1, 51),
+    /between 1 and 50/,
+  );
+  await assert.rejects(
+    service.listPublishedPage(ContentType.FAQ, 1, 10, "Other"),
+    /only available for blog posts/,
+  );
+});
+
+test("admin content lists apply text/type/status filters and bounded page offsets", async () => {
+  const { service, repository } = createService();
+  const result = await service.listAdminPage(
+    3,
+    25,
+    "policy",
+    ContentType.PAGE,
+    "in_review",
+  );
+  assert.equal(result.page, 3);
+  assert.equal(result.limit, 25);
+  assert.equal(repository.lastQueryBuilder.skipValue, 50);
+  assert.equal(repository.lastQueryBuilder.takeValue, 25);
+  assert.deepEqual(repository.lastQueryBuilder.whereCalls, [
+    ["content.type = :type", { type: ContentType.PAGE }],
+    ["content.review_status = :status", { status: "in_review" }],
+    [
+      "(content.title ILIKE :search OR content.slug ILIKE :search OR content.body ILIKE :search)",
+      { search: "%policy%" },
+    ],
+  ]);
+});
+
+test("global SEO settings save through an audited singleton configuration", async () => {
+  const { service, audits } = createService();
+  service.dataSource.transaction = async (callback) =>
+    callback({
+      query: async (_sql, parameters) => [{
+        siteTitle: parameters[0],
+        siteDescription: parameters[1],
+        defaultSeoTitle: parameters[2],
+        defaultSeoDescription: parameters[3],
+      }],
+    });
+  const saved = await service.updateSeoSettings(12, {
+    siteTitle: "Example",
+    siteDescription: "Find work",
+    defaultSeoTitle: "Careers",
+    defaultSeoDescription: "Career site",
+  });
+  assert.equal(saved.siteTitle, "Example");
+  assert.equal(audits[0].event.action, "content.seo_settings.update");
+  assert.equal(audits[0].event.actorUserId, 12);
+});
+
 test("unpublished content is not available by public slug", async () => {
   const { service } = createService([
     { id: 1, slug: "draft-policy", isPublished: false },
@@ -151,36 +344,58 @@ test("content publishing timestamps and audit records track editorial changes", 
   assert.equal(draft.publishedAt, null);
   assert.equal(audits[0].event.actorUserId, 7);
   assert.equal(audits[0].event.action, "content.create");
+  await assert.rejects(
+    service.update(7, draft.id, { isPublished: true }),
+    /approved by a different reviewer/,
+  );
 
-  const published = await service.update(7, draft.id, { isPublished: true });
+  const submitted = await service.submitForReview(7, draft.id);
+  assert.equal(submitted.reviewStatus, "in_review");
+  await assert.rejects(
+    service.review(7, draft.id, true, "Reviewed"),
+    /Authors cannot review/,
+  );
+  const approved = await service.review(8, draft.id, true, "Reviewed");
+  assert.equal(approved.reviewStatus, "approved");
+  assert.equal(approved.reviewedByUserId, 8);
+  const published = await service.update(8, draft.id, { isPublished: true });
   assert.equal(published.isPublished, true);
+  assert.equal(published.reviewStatus, "published");
   assert.ok(published.publishedAt instanceof Date);
-  const unpublished = await service.update(7, draft.id, { isPublished: false });
+  const unpublished = await service.update(8, draft.id, { isPublished: false });
   assert.equal(unpublished.isPublished, false);
+  assert.equal(unpublished.reviewStatus, "draft");
   assert.equal(unpublished.publishedAt, null);
-  assert.equal(audits.length, 3);
+  assert.equal(audits.length, 6);
   assert.deepEqual(
     revisions.map((revision) => revision.version),
-    [1, 2, 3],
+    [1, 2, 3, 4, 5],
   );
   assert.ok(audits.every((audit) => audit.transactionManager === manager));
   assert.equal(entries[0].slug, "about-us");
 });
 
-test("scheduled content stays hidden until its publication time", async () => {
+test("scheduled content requires independent approval and stays hidden until its publication time", async () => {
   const { service, entries, audits, repository } = createService();
   const publishAt = new Date(Date.now() + 60_000).toISOString();
-  const scheduled = await service.create(7, {
+  const draft = await service.create(7, {
     type: ContentType.PAGE,
     slug: "launch-announcement",
     title: "Launch announcement",
     body: "Coming soon.",
+  });
+  await service.submitForReview(7, draft.id);
+  await service.review(8, draft.id, true, "Approved for launch");
+  const scheduled = await service.update(8, draft.id, {
     isPublished: true,
     publishAt,
   });
 
   assert.equal(scheduled.publishedAt.toISOString(), publishAt);
-  assert.equal(audits[0].event.details.scheduledAt, publishAt);
+  assert.equal(
+    audits.find((audit) => audit.event.action === "content.update").event.details.scheduledAt,
+    publishAt,
+  );
   await assert.rejects(
     service.findPublished("launch-announcement"),
     NotFoundException,
@@ -248,7 +463,7 @@ test("content history cannot restore a revision belonging to another item", asyn
   );
 });
 
-test("editing scheduled content can publish it now without resetting a live item's original date", async () => {
+test("editing published content returns it to draft and requires a new review", async () => {
   const publishedAt = new Date(Date.now() - 60_000);
   const { service, entries } = createService([
     {
@@ -258,6 +473,8 @@ test("editing scheduled content can publish it now without resetting a live item
       title: "Live page",
       body: "Existing content.",
       isPublished: true,
+      reviewStatus: "published",
+      reviewedByUserId: 8,
       publishedAt,
     },
     {
@@ -267,22 +484,19 @@ test("editing scheduled content can publish it now without resetting a live item
       title: "Scheduled page",
       body: "Future content.",
       isPublished: true,
+      reviewStatus: "published",
+      reviewedByUserId: 8,
       publishedAt: new Date(Date.now() + 60_000),
     },
   ]);
   const live = await service.update(7, 1, {
     title: "Updated live page",
-    isPublished: true,
-    publishAt: null,
   });
-  assert.equal(live.publishedAt, publishedAt);
-
-  const scheduled = await service.update(7, 2, {
-    isPublished: true,
-    publishAt: null,
-  });
-  assert.ok(scheduled.publishedAt.getTime() <= Date.now());
-  assert.equal(entries[1].publishedAt, scheduled.publishedAt);
+  assert.equal(live.isPublished, false);
+  assert.equal(live.publishedAt, null);
+  assert.equal(live.reviewStatus, "draft");
+  assert.equal(live.reviewedByUserId, null);
+  assert.equal(entries[0].publishedAt, null);
 });
 
 test("unpublished content cannot carry a future publication timestamp", async () => {
@@ -298,4 +512,43 @@ test("unpublished content cannot carry a future publication timestamp", async ()
     }),
     /must be marked published/,
   );
+});
+
+test("banner content requires structured placement and safe URLs", async () => {
+  const { service } = createService();
+  await assert.rejects(
+    service.create(7, {
+      type: ContentType.BANNER,
+      slug: "summer-banner",
+      title: "Summer",
+      body: "Offer",
+      bannerPlacement: "home_hero",
+      imageUrl: "javascript:alert(1)",
+      imageAlt: "Summer offer",
+    }),
+    /safe HTTP\(S\)/,
+  );
+  await assert.rejects(
+    service.create(7, {
+      type: ContentType.BANNER,
+      slug: "missing-alt",
+      title: "Summer",
+      body: "Offer",
+      bannerPlacement: "home_hero",
+    }),
+    /placement, image URL, and descriptive image alt text/,
+  );
+  const banner = await service.create(7, {
+    type: ContentType.BANNER,
+    slug: "summer-banner",
+    title: "Summer",
+    body: "Offer",
+    bannerPlacement: "home_hero",
+    imageUrl: "/images/summer.webp",
+    imageAlt: "Summer offer",
+    ctaLabel: "Browse",
+    ctaUrl: "https://example.test/jobs",
+  });
+  assert.equal(banner.imageUrl, "/images/summer.webp");
+  assert.equal(banner.ctaUrl, "https://example.test/jobs");
 });

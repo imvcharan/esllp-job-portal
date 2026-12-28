@@ -1,15 +1,16 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from "@nestjs/common";
+import { createHash } from "node:crypto";
 import { InjectRepository } from "@nestjs/typeorm";
-import mammoth from "mammoth";
-import pdfParse from "pdf-parse";
-import { DataSource, In, Repository } from "typeorm";
+import { DataSource, EntityManager, In, Repository } from "typeorm";
 import { AuthenticatedUser } from "../auth/auth.types";
 import { User } from "./user.entity";
 import { CandidateProfile } from "./candidate-profile.entity";
@@ -24,6 +25,19 @@ import {
 import { PlatformConfigurationService } from "../platform-config/platform-configuration.service";
 import { extractResumeSuggestions } from "./resume-suggestions";
 import { OpenSearchService } from "../infrastructure/open-search.service";
+import { resumeImprovementSuggestions } from "../intelligence/local-assistance";
+import {
+  candidateDocxMimeType,
+  candidatePdfMimeType,
+  validateDocxArchive,
+} from "./candidate-document-validation";
+import {
+  parseResumeInWorker,
+  ResumeParserBusyError,
+  ResumeDocumentParseError,
+  ResumeParserExecutionError,
+  ResumeParserTimeoutError,
+} from "./candidate-resume-parser";
 
 @Injectable()
 export class CandidateProfileService {
@@ -90,6 +104,7 @@ export class CandidateProfileService {
       phoneVerified: account.phoneVerified,
       headline: profile?.headline ?? "",
       location: profile?.location ?? "",
+      preferredLocations: profile?.preferredLocations ?? [],
       phone: profile?.phone ?? "",
       summary: profile?.summary ?? "",
       skills: this.parseSkills(profile?.skills),
@@ -105,9 +120,19 @@ export class CandidateProfileService {
       allowRecruiterContact: profile?.allowRecruiterContact ?? false,
       allowRecruiterResumeAccess: profile?.allowRecruiterResumeAccess ?? false,
       premiumBoostUntil: profile?.premiumBoostUntil ?? null,
+      profileVersion: profile?.profileVersion ?? null,
       resumeBuilder: profile?.resumeBuilder ?? {},
       parsedResumeText,
-      resumeSuggestions: extractResumeSuggestions(parsedResumeText),
+      resumeSuggestions: parsedResumeText
+        ? extractResumeSuggestions(parsedResumeText)
+        : { skills: [], experience: [], education: [], reviewNotes: [] },
+      resumeImprovementSuggestions: resumeImprovementSuggestions({
+        headline: profile?.headline,
+        summary: profile?.summary,
+        skills: this.parseSkills(profile?.skills),
+        experience: profile?.experience,
+        education: profile?.education,
+      }),
       resumeVersions,
       links: {
         linkedin: profile?.links?.linkedin ?? "",
@@ -147,6 +172,10 @@ export class CandidateProfileService {
     await this.dataSource.transaction(async (manager) => {
       const users = manager.getRepository(User);
       const profiles = manager.getRepository(CandidateProfile);
+      await manager.query(
+        "SELECT pg_advisory_xact_lock($1, $2)",
+        [146409, user.id],
+      );
       const account = await users.findOneBy({ id: user.id, isActive: true });
       if (!account) {
         throw new NotFoundException("Candidate account was not found");
@@ -159,15 +188,28 @@ export class CandidateProfileService {
           "Verify a mobile number before enabling WhatsApp interview reminders.",
         );
 
+      const currentProfile = await profiles.findOne({
+        where: { userId: user.id },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (
+        dto.expectedProfileVersion !== undefined &&
+        (currentProfile?.profileVersion ?? null) !==
+          dto.expectedProfileVersion
+      ) {
+        throw new ConflictException(
+          "Your profile changed in another session. Copy your edits, reload the profile, then apply them again.",
+        );
+      }
       account.displayName = dto.displayName.trim();
       await users.save(account);
-
       const profile =
-        (await profiles.findOneBy({ userId: user.id })) ??
+        currentProfile ??
         profiles.create({
           userId: user.id,
           headline: "",
           location: "",
+          preferredLocations: [],
           phone: "",
           summary: "",
           skills: "[]",
@@ -190,12 +232,15 @@ export class CandidateProfileService {
           whatsappInterviewReminders: false,
           whatsappInterviewRemindersConsentedAt: null,
           onboardingStep: 1,
+          profileVersion: 1,
         });
       const whatsappConsentChanged =
         dto.whatsappInterviewReminders !== undefined &&
         dto.whatsappInterviewReminders !== profile.whatsappInterviewReminders;
       if (dto.headline !== undefined) profile.headline = dto.headline.trim();
       if (dto.location !== undefined) profile.location = dto.location.trim();
+      if (dto.preferredLocations !== undefined)
+        profile.preferredLocations = this.uniqueValues(dto.preferredLocations);
       if (dto.phone !== undefined) profile.phone = dto.phone.trim();
       if (dto.summary !== undefined) profile.summary = dto.summary.trim();
       if (dto.skills !== undefined)
@@ -232,11 +277,33 @@ export class CandidateProfileService {
           issueDate: item.issueDate?.trim() ?? "",
           credentialUrl: item.credentialUrl?.trim() ?? "",
         }));
-      if (dto.salaryPreferences !== undefined)
-        profile.salaryPreferences = {
-          ...profile.salaryPreferences,
-          ...dto.salaryPreferences,
-        };
+      if (dto.salaryPreferences !== undefined) {
+        const salaryPreferences = { ...profile.salaryPreferences };
+        if (dto.salaryPreferences.minimum !== undefined) {
+          if (dto.salaryPreferences.minimum === null)
+            delete salaryPreferences.minimum;
+          else salaryPreferences.minimum = dto.salaryPreferences.minimum;
+        }
+        if (dto.salaryPreferences.maximum !== undefined) {
+          if (dto.salaryPreferences.maximum === null)
+            delete salaryPreferences.maximum;
+          else salaryPreferences.maximum = dto.salaryPreferences.maximum;
+        }
+        if (dto.salaryPreferences.currency !== undefined)
+          salaryPreferences.currency = dto.salaryPreferences.currency;
+        if (dto.salaryPreferences.period !== undefined)
+          salaryPreferences.period = dto.salaryPreferences.period;
+        if (
+          typeof salaryPreferences.minimum === "number" &&
+          typeof salaryPreferences.maximum === "number" &&
+          salaryPreferences.minimum > salaryPreferences.maximum
+        ) {
+          throw new BadRequestException(
+            "Minimum desired salary cannot exceed the maximum.",
+          );
+        }
+        profile.salaryPreferences = salaryPreferences;
+      }
       if (dto.profileVisibility !== undefined)
         profile.profileVisibility = dto.profileVisibility;
       if (dto.publicProfileEnabled !== undefined)
@@ -271,6 +338,7 @@ export class CandidateProfileService {
       if (dto.onboardingStep !== undefined) {
         profile.onboardingStep = dto.onboardingStep;
       }
+      profile.profileVersion = (profile.profileVersion ?? 1) + 1;
       await profiles.save(profile);
       await this.search?.indexCandidate(user.id, manager);
       if (
@@ -313,18 +381,21 @@ export class CandidateProfileService {
           },
           manager,
         );
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "candidate.profile_updated",
+          targetType: "user",
+          targetId: user.id,
+          details: {
+            fields: Object.keys(dto).sort().join(","),
+            fieldCount: Object.keys(dto).length,
+          },
+        },
+        manager,
+      );
     });
 
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "candidate.profile_updated",
-      targetType: "user",
-      targetId: user.id,
-      details: {
-        fields: Object.keys(dto).sort().join(","),
-        fieldCount: Object.keys(dto).length,
-      },
-    });
     return this.get(user);
   }
 
@@ -347,17 +418,20 @@ export class CandidateProfileService {
         if (previousPath) {
           await this.fileStorage.enqueueCleanup([previousPath], manager);
         }
+        await this.auditService.record(
+          {
+            actorUserId: user.id,
+            action: "candidate.profile_photo_uploaded",
+            targetType: "user",
+            targetId: user.id,
+          },
+          manager,
+        );
       });
     } catch (error) {
       await this.cleanupFailedUpload(path, error);
       throw error;
     }
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "candidate.profile_photo_uploaded",
-      targetType: "user",
-      targetId: user.id,
-    });
     return this.get(user);
   }
 
@@ -389,26 +463,142 @@ export class CandidateProfileService {
     originalName: string,
     mimeType: string,
   ) {
-    const profile = await this.getOrCreateProfile(user);
-    const parsedText = await this.extractResumeText(file, mimeType);
-    const safeFileName = originalName
+    await this.getOrCreateProfile(user);
+    const contentSha256 = createHash("sha256").update(file).digest("hex");
+    const existingVersion = await this.resumeVersionsRepository.findOneBy({
+      userId: user.id,
+      contentSha256,
+    });
+    if (existingVersion) {
+      const scanStatus = await this.fileStorage.scanStatus(
+        existingVersion.storagePath,
+      );
+      if (scanStatus === "clean") {
+        return this.reuseResumeVersion(user, existingVersion);
+      }
+    }
+
+    const extension = mimeType === candidatePdfMimeType ? "pdf" : "docx";
+    const sanitizedName = originalName
       .replace(/[\/\\\u0000-\u001f\u007f]/g, "")
       .trim()
       .slice(-180);
-    const extension = mimeType === "application/pdf" ? "pdf" : "docx";
+    const safeFileName = `${sanitizedName.replace(/\.(pdf|docx)$/i, "") || "resume"}.${extension}`;
+    const parsedText = await this.extractResumeText(file, mimeType);
     const path = this.fileStorage.newObjectPath(user.id, "resume", extension);
     await this.fileStorage.upload(path, mimeType, file);
+    let reusedVersion = false;
     try {
-      await this.dataSource.transaction(async (manager) => {
-        profile.resumePath = path;
-        profile.resumeFileName = safeFileName || `resume.${extension}`;
-        await manager.getRepository(CandidateProfile).save(profile);
-        await manager.getRepository(CandidateResumeVersion).save({
+      reusedVersion = await this.dataSource.transaction(async (manager) => {
+        await this.lockCandidateProfile(manager, user.id);
+        const insertedVersions = (await manager.query(
+          `INSERT INTO candidate_resume_versions
+             (user_id, storage_path, file_name, mime_type, parsed_text,
+              content_sha256)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (user_id, content_sha256)
+             WHERE content_sha256 IS NOT NULL
+           DO NOTHING
+           RETURNING id`,
+          [
+            user.id,
+            path,
+            safeFileName || `resume.${extension}`,
+            mimeType,
+            parsedText,
+            contentSha256,
+          ],
+        )) as Array<{ id: number }>;
+
+        if (!insertedVersions.length) {
+          const existing = (await manager.query(
+            `SELECT id, storage_path AS "storagePath",
+                    file_name AS "fileName", mime_type AS "mimeType"
+             FROM candidate_resume_versions
+             WHERE user_id = $1 AND content_sha256 = $2
+             FOR UPDATE`,
+            [user.id, contentSha256],
+          )) as Array<{
+            id: number;
+            storagePath: string;
+            fileName: string;
+            mimeType: string;
+          }>;
+          const duplicate = existing[0];
+          if (!duplicate) {
+            throw new ServiceUnavailableException(
+              "The matching resume version could not be loaded. Please retry the upload.",
+            );
+          }
+          await this.fileStorage.lockStoragePath(
+            manager,
+            duplicate.storagePath,
+          );
+          const scanStatus = await this.resumeScanStatus(
+            manager,
+            duplicate.storagePath,
+          );
+          const duplicateIsClean = scanStatus === "clean";
+          const activePath = duplicateIsClean
+            ? duplicate.storagePath
+            : path;
+          const activeFileName = duplicateIsClean
+            ? duplicate.fileName
+            : safeFileName || `resume.${extension}`;
+          if (!duplicateIsClean) {
+            await manager.query(
+              `UPDATE candidate_resume_versions
+               SET storage_path = $2,
+                   file_name = $3,
+                   mime_type = $4,
+                   parsed_text = $5
+               WHERE id = $1`,
+              [
+                duplicate.id,
+                path,
+                activeFileName,
+                mimeType,
+                parsedText,
+              ],
+            );
+            await this.fileStorage.markClean(
+              path,
+              user.id,
+              "resume",
+              mimeType,
+              manager,
+            );
+            await this.fileStorage.enqueueCleanup(
+              [duplicate.storagePath],
+              manager,
+            );
+          } else {
+            await this.fileStorage.enqueueCleanup([path], manager);
+          }
+          await manager.getRepository(CandidateProfile).save({
+            userId: user.id,
+            resumePath: activePath,
+            resumeFileName: activeFileName,
+          });
+          await this.search?.indexCandidate(user.id, manager);
+          await this.auditService.record(
+            {
+              actorUserId: user.id,
+              action: duplicateIsClean
+                ? "candidate.resume_version_reused"
+                : "candidate.resume_version_refreshed",
+              targetType: "candidate_resume_version",
+              targetId: duplicate.id,
+            },
+            manager,
+          );
+          return duplicateIsClean;
+        }
+
+        await manager.getRepository(CandidateProfile).save({
           userId: user.id,
-          storagePath: path,
-          fileName: profile.resumeFileName,
-          mimeType,
-          parsedText,
+          resumePath: path,
+          resumeFileName: safeFileName || `resume.${extension}`,
         });
         await this.fileStorage.markClean(
           path,
@@ -418,19 +608,67 @@ export class CandidateProfileService {
           manager,
         );
         await this.search?.indexCandidate(user.id, manager);
+        await this.auditService.record(
+          {
+            actorUserId: user.id,
+            action: "candidate.resume_uploaded",
+            targetType: "user",
+            targetId: user.id,
+            details: {
+              fileName: safeFileName || `resume.${extension}`,
+              mimeType,
+            },
+          },
+          manager,
+        );
+        return false;
       });
     } catch (error) {
       await this.cleanupFailedUpload(path, error);
       throw error;
     }
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "candidate.resume_uploaded",
-      targetType: "user",
-      targetId: user.id,
-      details: { fileName: safeFileName || `resume.${extension}`, mimeType },
+    return { ...(await this.get(user)), resumeUploadReused: reusedVersion };
+  }
+
+  private async reuseResumeVersion(
+    user: AuthenticatedUser,
+    version: CandidateResumeVersion,
+  ) {
+    await this.dataSource.transaction(async (manager) => {
+      await this.lockCandidateProfile(manager, user.id);
+      const currentVersion = await manager
+        .getRepository(CandidateResumeVersion)
+        .findOne({
+          where: { id: version.id, userId: user.id },
+          lock: { mode: "pessimistic_write" },
+        });
+      if (!currentVersion) {
+        throw new NotFoundException("Resume version was not found.");
+      }
+      await this.fileStorage.lockStoragePath(
+        manager,
+        currentVersion.storagePath,
+      );
+      this.assertResumeScanClean(
+        await this.resumeScanStatus(manager, currentVersion.storagePath),
+      );
+      await manager.getRepository(CandidateProfile).save({
+        userId: user.id,
+        resumePath: currentVersion.storagePath,
+        resumeFileName: currentVersion.fileName,
+      });
+      await this.search?.indexCandidate(user.id, manager);
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "candidate.resume_version_reused",
+          targetType: "candidate_resume_version",
+          targetId: currentVersion.id,
+        },
+        manager,
+      );
     });
-    return this.get(user);
+    return { ...(await this.get(user)), resumeUploadReused: true };
   }
 
   async listResumeVersions(user: AuthenticatedUser) {
@@ -539,10 +777,26 @@ export class CandidateProfileService {
       userId: user.id,
     });
     if (!version) throw new NotFoundException("Resume version was not found.");
-    const profile = await this.getOrCreateProfile(user);
     await this.dataSource.transaction(async (manager) => {
-      profile.resumePath = version.storagePath;
-      profile.resumeFileName = version.fileName;
+      const profile = await this.lockCandidateProfile(manager, user.id);
+      const currentVersion = await manager
+        .getRepository(CandidateResumeVersion)
+        .findOne({
+          where: { id: versionId, userId: user.id },
+          lock: { mode: "pessimistic_write" },
+        });
+      if (!currentVersion) {
+        throw new NotFoundException("Resume version was not found.");
+      }
+      await this.fileStorage.lockStoragePath(
+        manager,
+        currentVersion.storagePath,
+      );
+      this.assertResumeScanClean(
+        await this.resumeScanStatus(manager, currentVersion.storagePath),
+      );
+      profile.resumePath = currentVersion.storagePath;
+      profile.resumeFileName = currentVersion.fileName;
       await manager.getRepository(CandidateProfile).save(profile);
       await this.search?.indexCandidate(user.id, manager);
       await this.auditService.record(
@@ -550,7 +804,7 @@ export class CandidateProfileService {
           actorUserId: user.id,
           action: "candidate.resume_version_restored",
           targetType: "candidate_resume_version",
-          targetId: version.id,
+          targetId: currentVersion.id,
         },
         manager,
       );
@@ -559,8 +813,9 @@ export class CandidateProfileService {
   }
 
   async removeResume(user: AuthenticatedUser) {
-    const profile = await this.getOrCreateProfile(user);
+    await this.getOrCreateProfile(user);
     await this.dataSource.transaction(async (manager) => {
+      const profile = await this.lockCandidateProfile(manager, user.id);
       profile.resumePath = null;
       profile.resumeFileName = null;
       await manager.getRepository(CandidateProfile).save(profile);
@@ -578,20 +833,68 @@ export class CandidateProfileService {
     return this.get(user);
   }
 
+  private async lockCandidateProfile(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<CandidateProfile> {
+    const profile = await manager.getRepository(CandidateProfile).findOne({
+      where: { userId },
+      lock: { mode: "pessimistic_write" },
+    });
+    if (!profile) {
+      throw new NotFoundException("Candidate profile was not found.");
+    }
+    return profile;
+  }
+
+  private async resumeScanStatus(
+    manager: EntityManager,
+    path: string,
+  ): Promise<"pending" | "clean" | "infected" | "failed" | null> {
+    const rows = (await manager.query(
+      `SELECT status
+       FROM candidate_private_file_scans
+       WHERE storage_path = $1`,
+      [path],
+    )) as Array<{
+      status: "pending" | "clean" | "infected" | "failed";
+    }>;
+    return rows[0]?.status ?? null;
+  }
+
+  private assertResumeScanClean(
+    status: "pending" | "clean" | "infected" | "failed" | null,
+  ): void {
+    if (status === "infected") {
+      throw new BadRequestException(
+        "This resume version was rejected by the security scan and cannot be restored.",
+      );
+    }
+    if (status === "failed") {
+      throw new ServiceUnavailableException(
+        "This resume version could not be verified and cannot be restored. Upload a clean replacement.",
+      );
+    }
+    if (status !== "clean") {
+      throw new ServiceUnavailableException(
+        "This resume version cannot be restored until its security scan is complete.",
+      );
+    }
+  }
+
   private async extractResumeText(
     file: Uint8Array,
     mimeType: string,
   ): Promise<string> {
     const buffer = Buffer.from(file);
     try {
-      const text =
-        mimeType === "application/pdf"
-          ? (await pdfParse(buffer, { max: 50 })).text
-          : (
-              await mammoth.extractRawText({
-                buffer: this.validateDocxArchive(buffer),
-              })
-            ).value;
+      if (mimeType === candidateDocxMimeType) validateDocxArchive(buffer);
+      if (mimeType !== candidatePdfMimeType && mimeType !== candidateDocxMimeType) {
+        throw new BadRequestException(
+          "Resume uploads must be valid PDF or DOCX documents.",
+        );
+      }
+      const text = await parseResumeInWorker(buffer, mimeType);
       const normalized = text
         .replace(/\u0000/g, "")
         .replace(/\r\n?/g, "\n")
@@ -605,85 +908,32 @@ export class CandidateProfileService {
       return normalized;
     } catch (error) {
       if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException(
-        "The resume could not be parsed. Upload a valid text-based PDF or DOCX.",
+      if (error instanceof ResumeParserBusyError) {
+        throw new ServiceUnavailableException(error.message, { cause: error });
+      }
+      if (error instanceof ResumeParserTimeoutError) {
+        throw new BadRequestException(
+          "The resume took too long to parse. Upload a simpler PDF or DOCX.",
+          { cause: error },
+        );
+      }
+      if (error instanceof ResumeDocumentParseError) {
+        throw new BadRequestException(
+          "The resume could not be parsed. Upload a valid text-based PDF or DOCX.",
+          { cause: error },
+        );
+      }
+      if (error instanceof ResumeParserExecutionError) {
+        throw new ServiceUnavailableException(
+          "Resume parsing is temporarily unavailable. Please try again.",
+          { cause: error },
+        );
+      }
+      throw new ServiceUnavailableException(
+        "Resume parsing is temporarily unavailable. Please try again.",
         { cause: error },
       );
     }
-  }
-
-  private validateDocxArchive(buffer: Buffer): Buffer {
-    const eocdSignature = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
-    const eocdOffset = buffer.lastIndexOf(
-      eocdSignature,
-      Math.max(0, buffer.length - 22),
-    );
-    if (eocdOffset < 0 || eocdOffset + 22 > buffer.length) {
-      throw new BadRequestException("The DOCX archive is invalid.");
-    }
-    const entryCount = buffer.readUInt16LE(eocdOffset + 10);
-    const directorySize = buffer.readUInt32LE(eocdOffset + 12);
-    const directoryOffset = buffer.readUInt32LE(eocdOffset + 16);
-    if (
-      entryCount > 500 ||
-      directorySize === 0xffffffff ||
-      directoryOffset === 0xffffffff ||
-      directoryOffset + directorySize > eocdOffset
-    ) {
-      throw new BadRequestException(
-        "The DOCX archive is too large or uses an unsupported format.",
-      );
-    }
-
-    let offset = directoryOffset;
-    let expandedBytes = 0;
-    let foundDocument = false;
-    for (let index = 0; index < entryCount; index += 1) {
-      if (
-        offset + 46 > directoryOffset + directorySize ||
-        buffer.readUInt32LE(offset) !== 0x02014b50
-      ) {
-        throw new BadRequestException("The DOCX archive is invalid.");
-      }
-      const flags = buffer.readUInt16LE(offset + 8);
-      const compressedSize = buffer.readUInt32LE(offset + 20);
-      const uncompressedSize = buffer.readUInt32LE(offset + 24);
-      const nameLength = buffer.readUInt16LE(offset + 28);
-      const extraLength = buffer.readUInt16LE(offset + 30);
-      const commentLength = buffer.readUInt16LE(offset + 32);
-      const nextOffset = offset + 46 + nameLength + extraLength + commentLength;
-      if (
-        flags & 1 ||
-        uncompressedSize === 0xffffffff ||
-        nextOffset > directoryOffset + directorySize ||
-        uncompressedSize > 8 * 1024 * 1024 ||
-        compressedSize > buffer.length
-      ) {
-        throw new BadRequestException(
-          "The DOCX archive is encrypted, oversized, or invalid.",
-        );
-      }
-      expandedBytes += uncompressedSize;
-      if (expandedBytes > 24 * 1024 * 1024) {
-        throw new BadRequestException(
-          "The DOCX expands beyond the supported size limit.",
-        );
-      }
-      const name = buffer
-        .subarray(offset + 46, offset + 46 + nameLength)
-        .toString("utf8");
-      if (name.split(/[\\/]/).includes("..")) {
-        throw new BadRequestException(
-          "The DOCX archive contains an invalid path.",
-        );
-      }
-      if (name === "word/document.xml") foundDocument = true;
-      offset = nextOffset;
-    }
-    if (!foundDocument) {
-      throw new BadRequestException("The DOCX archive has no document body.");
-    }
-    return buffer;
   }
 
   private async cleanupFailedUpload(path: string, saveError: unknown) {
@@ -735,6 +985,7 @@ export class CandidateProfileService {
         userId: user.id,
         headline: "",
         location: "",
+        preferredLocations: [],
         phone: "",
         summary: "",
         skills: "[]",

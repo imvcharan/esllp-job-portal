@@ -19,6 +19,7 @@ export interface CandidateSavedSearchFilters {
   experience?: "early" | "mid" | "senior";
   company?: string;
   minimumSalary?: number;
+  maximumSalary?: number;
   salaryCurrency?: string;
   salaryPeriod?: string;
   freshnessDays?: number;

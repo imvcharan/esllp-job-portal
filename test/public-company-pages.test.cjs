@@ -1,37 +1,36 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { ServiceUnavailableException } = require("@nestjs/common");
 const {
+  NotFoundException,
+  ServiceUnavailableException,
+} = require("@nestjs/common");
+const {
+  PublicCompaniesApiController,
   PublicCompanyPagesController,
 } = require("../dist/employers/public-company-pages.controller.js");
+const {
+  PublicCompanyDirectoryService,
+} = require("../dist/jobs/public-company-directory.service.js");
 
-const createController = () =>
-  new PublicCompanyPagesController(
-    {
-      findOneBy: async () => ({
-        id: 12,
-        slug: "example-company",
-        name: "Example Company",
-        description: "An example organization.",
-        industry: "Technology",
-        companySize: null,
-        website: null,
-      }),
-    },
-    { find: async () => [] },
-    {
-      createQueryBuilder: () => {
-        const query = {
-          where: () => query,
-          andWhere: () => query,
-          orderBy: () => query,
-          take: () => query,
-          getMany: async () => [],
-        };
-        return query;
-      },
-    },
-  );
+const company = {
+  id: 12,
+  slug: "example-company",
+  name: "Example Company",
+  description: "An example organization.",
+  industry: "Technology",
+  companySize: null,
+  website: null,
+  logoUrl: null,
+  verificationStatus: "unsubmitted",
+};
+
+const createDirectory = (overrides = {}) => ({
+  findBySlug: async () => company,
+  findById: async () => company,
+  currentJobs: async () => ({ items: [], total: 0, page: 1, limit: 20 }),
+  list: async () => ({ items: [], total: 0, page: 1, limit: 12 }),
+  ...overrides,
+});
 
 const createResponse = (onSend) => ({
   type() {
@@ -45,14 +44,15 @@ const createResponse = (onSend) => ({
   },
 });
 
-test("company profile renders canonical metadata and organization structured data", async () => {
+test("company profile renders canonical, responsive metadata and the public site shell", async () => {
   const previousOrigin = process.env.PUBLIC_APP_URL;
   process.env.PUBLIC_APP_URL = "https://example.test/";
   let html = "";
 
   try {
-    await createController().bySlug(
+    await new PublicCompanyPagesController(createDirectory()).bySlug(
       "example-company",
+      1,
       createResponse((value) => {
         html = value;
       }),
@@ -63,20 +63,191 @@ test("company profile renders canonical metadata and organization structured dat
     );
     assert.match(html, /"@type":"Organization"/);
     assert.match(html, /Example Company/);
+    assert.match(html, /href="\/public-pages\.css"/);
+    assert.match(html, /Skip to main content/);
+    assert.match(html, /href="\/companies">Companies hiring now/);
   } finally {
     if (previousOrigin === undefined) delete process.env.PUBLIC_APP_URL;
     else process.env.PUBLIC_APP_URL = previousOrigin;
   }
 });
 
-test("company profile refuses to emit a broken canonical URL without PUBLIC_APP_URL", async () => {
+test("unapproved companies and companies without current jobs are not publicly resolvable", async () => {
+  const controller = new PublicCompanyPagesController(
+    createDirectory({ findBySlug: async () => null }),
+  );
+  await assert.rejects(
+    controller.bySlug("not-approved", 1, createResponse(() => {})),
+    NotFoundException,
+  );
+});
+
+test("company directory is paginated and only links to company profile pages", async () => {
+  const directory = createDirectory({
+    list: async (page, limit) => ({
+      items: [
+        {
+          ...company,
+          openJobCount: 2,
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+        },
+      ],
+      total: 13,
+      page,
+      limit,
+    }),
+  });
+  let html = "";
+  const previousOrigin = process.env.PUBLIC_APP_URL;
+  process.env.PUBLIC_APP_URL = "https://example.test";
+
+  try {
+    await new PublicCompanyPagesController(directory).directoryPage(
+      2,
+      createResponse((value) => {
+        html = value;
+      }),
+    );
+    assert.match(html, /Companies hiring now/);
+    assert.match(html, /Example Company/);
+    assert.match(html, /2 current roles/);
+    assert.match(html, /Page 2 of 2/);
+    assert.match(html, /href="\/companies\/example-company"/);
+    assert.match(html, /rel="prev" href="\/companies"/);
+  } finally {
+    if (previousOrigin === undefined) delete process.env.PUBLIC_APP_URL;
+    else process.env.PUBLIC_APP_URL = previousOrigin;
+  }
+});
+
+test("public company API applies the page and limit parameters", async () => {
+  let received;
+  const api = new PublicCompaniesApiController(
+    createDirectory({
+      list: async (page, limit) => {
+        received = { page, limit };
+        return { items: [], total: 0, page, limit };
+      },
+    }),
+  );
+
+  await api.list(2, 6);
+  assert.deepEqual(received, { page: 2, limit: 6 });
+  assert.throws(() => api.list(1, 0), /positive integers/);
+});
+
+test("company ID URLs permanently redirect to the canonical slug and preserve pagination", async () => {
+  let redirect;
+  const response = {
+    redirect(status, location) {
+      redirect = { status, location };
+    },
+  };
+
+  await new PublicCompanyPagesController(createDirectory()).byId(
+    12,
+    3,
+    response,
+  );
+
+  assert.deepEqual(redirect, {
+    status: 301,
+    location: "/companies/example-company?jobsPage=3",
+  });
+});
+
+test("company job cards include available salary, experience, and skill context", async () => {
+  const previousOrigin = process.env.PUBLIC_APP_URL;
+  process.env.PUBLIC_APP_URL = "https://example.test";
+  let html = "";
+  const directory = createDirectory({
+    currentJobs: async () => ({
+      items: [
+        {
+          id: 21,
+          title: "Platform Engineer",
+          location: "Bengaluru",
+          workplaceType: "hybrid",
+          employmentType: "full-time",
+          experience: "3-4 years",
+          salaryMin: 50000,
+          salaryMax: 80000,
+          salaryCurrency: "INR",
+          salaryPeriod: "month",
+          skills: ["TypeScript", "PostgreSQL", "AWS", "Docker"],
+          description: "Build reliable services.",
+        },
+      ],
+      total: 1,
+      page: 1,
+      limit: 20,
+    }),
+  });
+
+  try {
+    await new PublicCompanyPagesController(directory).bySlug(
+      "example-company",
+      1,
+      createResponse((value) => {
+        html = value;
+      }),
+    );
+    assert.match(html, /INR 50000–80000 \/ month/);
+    assert.match(html, /3-4 years/);
+    assert.match(html, /TypeScript · PostgreSQL · AWS/);
+    assert.doesNotMatch(html, /TypeScript · PostgreSQL · AWS · Docker/);
+  } finally {
+    if (previousOrigin === undefined) delete process.env.PUBLIC_APP_URL;
+    else process.env.PUBLIC_APP_URL = previousOrigin;
+  }
+});
+
+test("public directory visibility requires an approved, active, verified owner and a current job", async () => {
+  const joins = [];
+  const query = {
+    innerJoin(...args) {
+      joins.push(args);
+      return this;
+    },
+    andWhere() {
+      return this;
+    },
+    select() {
+      return this;
+    },
+    distinct() {
+      return this;
+    },
+    getRawOne: async () => ({ id: 12 }),
+  };
+  const service = new PublicCompanyDirectoryService(
+    {
+      createQueryBuilder: () => query,
+      findOneBy: async () => company,
+    },
+    {},
+  );
+
+  assert.equal(await service.findBySlug("example-company"), company);
+  const predicates = joins.map((join) => join[2]).join(" ");
+  assert.match(predicates, /membership\.role = :ownerRole/);
+  assert.match(predicates, /membership\.status = :memberStatus/);
+  assert.match(predicates, /owner\.isActive = true/);
+  assert.match(predicates, /owner\.emailVerified = true/);
+  assert.match(predicates, /owner\.employerApprovalStatus = :approvalStatus/);
+  assert.match(predicates, /job\.isActive = true/);
+  assert.match(predicates, /job\.applicationDeadline/);
+});
+
+test("company pages refuse to emit a broken canonical URL without PUBLIC_APP_URL", async () => {
   const previousOrigin = process.env.PUBLIC_APP_URL;
   delete process.env.PUBLIC_APP_URL;
 
   try {
     await assert.rejects(
-      createController().bySlug(
+      new PublicCompanyPagesController(createDirectory()).bySlug(
         "example-company",
+        1,
         createResponse(() => {}),
       ),
       ServiceUnavailableException,

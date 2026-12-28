@@ -2,6 +2,7 @@ import { Transform, Type } from "class-transformer";
 import {
   ArrayMaxSize,
   IsArray,
+  ArrayUnique,
   IsBoolean,
   IsIn,
   IsInt,
@@ -145,11 +146,17 @@ export class CandidateCertificationDto {
 }
 
 export class CandidateSalaryPreferencesDto {
-  @IsOptional()
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(1_000_000_000)
-  minimum?: number;
+  minimum?: number | null;
+
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(1_000_000_000)
+  maximum?: number | null;
 
   @IsOptional()
   @IsIn(["INR", "USD", "EUR", "GBP", "AUD", "CAD", "SGD"])
@@ -172,15 +179,30 @@ export class CandidateResumeBuilderDto {
   summary?: string;
 
   @IsOptional()
+  @IsBoolean()
+  includeEmail?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  includePhone?: boolean;
+
+  @IsOptional()
   @IsArray()
   @ArrayMaxSize(6)
-  @IsIn(["summary", "experience", "education", "certifications", "skills"], {
-    each: true,
-  })
+  @ArrayUnique()
+  @IsIn(
+    ["summary", "experience", "education", "certifications", "skills", "links"],
+    { each: true },
+  )
   sectionOrder?: string[];
 }
 
 export class UpdateCandidateProfileDto {
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
+  @IsInt()
+  @Min(1)
+  expectedProfileVersion?: number | null;
+
   @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
   @IsString()
   @MinLength(2)
@@ -196,6 +218,13 @@ export class UpdateCandidateProfileDto {
   @IsString()
   @MaxLength(120)
   location?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  preferredLocations?: string[];
 
   @IsOptional()
   @IsString()

@@ -15,6 +15,7 @@ import { AuthenticatedUser } from "../auth/auth.types";
 import { CurrentUser } from "../auth/current-user.decorator";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { Roles } from "../auth/roles.decorator";
+import { AdminPermissions } from "../auth/admin-permissions";
 import { RolesGuard } from "../auth/roles.guard";
 import { UserRole } from "../users/user.entity";
 import { AuditService } from "../audit/audit.service";
@@ -23,6 +24,7 @@ import { RetryEmailNotificationDto } from "./dto/retry-email-notification.dto";
 @Controller("admin/email-outbox")
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.STAFF, UserRole.ADMIN, UserRole.SUPERADMIN)
+@AdminPermissions("notifications")
 export class AdminEmailOutboxController {
   constructor(
     private readonly emailDelivery: EmailDeliveryService,

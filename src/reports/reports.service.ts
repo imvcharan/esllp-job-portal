@@ -190,7 +190,17 @@ export class ReportsService {
         "Move a report to review before recording action.",
       );
     }
+    if (
+      (dto.status === ReportStatus.ACTIONED ||
+        dto.status === ReportStatus.DISMISSED) &&
+      !dto.resolutionNote?.trim()
+    ) {
+      throw new BadRequestException(
+        "Add an internal resolution note describing the action taken or why no action was needed.",
+      );
+    }
 
+    const previousStatus = report.status;
     report.status = dto.status;
     report.resolutionNote = dto.resolutionNote?.trim() || null;
     if (dto.reporterMessage !== undefined) {
@@ -210,6 +220,8 @@ export class ReportsService {
       details: {
         reportedType: updated.targetType,
         reportedId: updated.targetId,
+        previousStatus,
+        resolutionNote: updated.resolutionNote,
       },
       ipAddress,
     });

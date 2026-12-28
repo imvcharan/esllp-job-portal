@@ -21,7 +21,11 @@ const {
   UserRole,
 } = require("../dist/users/user.entity.js");
 
-function createConfigurationService(initial = null, activeApplications = 0) {
+function createConfigurationService(
+  initial = null,
+  activeApplications = 0,
+  taxonomyUsage = {},
+) {
   let configuration = initial;
   const audits = [];
   const repository = {
@@ -35,12 +39,21 @@ function createConfigurationService(initial = null, activeApplications = 0) {
   const applications = {
     count: async () => activeApplications,
   };
+  const jobs = {
+    count: async ({ where }) => taxonomyUsage.jobs?.[Object.keys(where)[0]] || 0,
+  };
+  const organizations = {
+    count: async ({ where }) =>
+      taxonomyUsage.organizations?.[Object.keys(where)[0]] || 0,
+  };
   const service = new PlatformConfigurationService(
     repository,
     {
       record: async (entry) => audits.push(entry),
     },
     applications,
+    jobs,
+    organizations,
   );
   return { service, audits, getConfiguration: () => configuration };
 }
@@ -159,6 +172,7 @@ test("admin can replace taxonomy defaults and duplicate choices are rejected", a
     ...DEFAULT_PLATFORM_CONFIGURATION,
     updatedAt: null,
   });
+
   const options = {
     ...DEFAULT_PLATFORM_CONFIGURATION,
     jobCategories: ["Engineering", "Clinical"],
@@ -177,6 +191,23 @@ test("admin can replace taxonomy defaults and duplicate choices are rejected", a
       { id: 7 },
     ),
     /cannot contain duplicate options/,
+  );
+});
+
+test("admin cannot remove taxonomy values still used by a job or company", async () => {
+  const { service } = createConfigurationService(
+    { id: 1, ...DEFAULT_PLATFORM_CONFIGURATION },
+    0,
+    { jobs: { category: 1 } },
+  );
+
+  await assert.rejects(
+    service.update(
+      { jobCategories: ["Clinical"] },
+      "Remove unused category",
+      { id: 7 },
+    ),
+    /still used by jobs or companies/,
   );
 });
 

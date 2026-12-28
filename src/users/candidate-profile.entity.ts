@@ -28,6 +28,13 @@ export class CandidateProfile {
   @Column({ length: 120, default: "" })
   location!: string;
 
+  @Column({
+    name: "preferred_locations",
+    type: "jsonb",
+    default: () => "'[]'::jsonb",
+  })
+  preferredLocations!: string[];
+
   @Column({ length: 32, default: "" })
   phone!: string;
 
@@ -160,6 +167,9 @@ export class CandidateProfile {
   @Column({ name: "onboarding_step", type: "smallint", default: 1 })
   onboardingStep!: number;
 
+  @Column({ name: "profile_version", type: "integer", default: 1 })
+  profileVersion!: number;
+
   @UpdateDateColumn({ name: "updated_at", type: "timestamptz" })
   updatedAt!: Date;
 }
@@ -198,6 +208,7 @@ export interface CandidateCertification {
 
 export interface CandidateSalaryPreferences {
   minimum?: number;
+  maximum?: number;
   currency?: string;
   period?: "year" | "month" | "hour";
 }
@@ -206,4 +217,6 @@ export interface CandidateResumeBuilder {
   title?: string;
   summary?: string;
   sectionOrder?: string[];
+  includeEmail?: boolean;
+  includePhone?: boolean;
 }

@@ -14,7 +14,7 @@ const {
   CandidateProfile,
 } = require("../dist/users/candidate-profile.entity.js");
 
-test("candidate premium verification checks Razorpay payment and activates the configured boost", async () => {
+test("candidate premium verifies a late captured payment after local expiry and activates the boost", async () => {
   const previousSecret = process.env.RAZORPAY_KEY_SECRET;
   const previousKey = process.env.RAZORPAY_KEY_ID;
   const previousFetch = global.fetch;
@@ -32,7 +32,7 @@ test("candidate premium verification checks Razorpay payment and activates the c
     amountPaise: 29900,
     fulfillmentDays: 30,
     currency: "INR",
-    paymentStatus: "pending",
+    paymentStatus: "expired",
     fulfillmentStatus: "pending",
     fulfillmentNote: null,
     paidAt: null,
@@ -179,6 +179,127 @@ test("candidate premium rejects a forged payment signature before contacting Raz
     if (previousKey === undefined) delete process.env.RAZORPAY_KEY_ID;
     else process.env.RAZORPAY_KEY_ID = previousKey;
   }
+});
+
+test("profile boosts require recruiter-visible profiles before checkout", async () => {
+  let credentialsRead = false;
+  const service = new CandidatePremiumService(
+    {},
+    {
+      findOneBy: async () => ({
+        key: "profile-boost",
+        enabled: true,
+      }),
+    },
+    {},
+    {
+      findOneBy: async () => ({
+        profileVisibility: "private",
+      }),
+    },
+    {},
+    {
+      credentials: async () => {
+        credentialsRead = true;
+        throw new Error("Checkout must not be initialized.");
+      },
+    },
+  );
+
+  await assert.rejects(
+    service.createCheckout({ id: 4 }, "profile-boost"),
+    /Set your profile visibility to recruiters/,
+  );
+  assert.equal(credentialsRead, false);
+});
+
+test("candidate premium history is bounded and paginated", async () => {
+  let orderQuery;
+  const service = new CandidatePremiumService(
+    {},
+    { find: async () => [] },
+    {
+      findAndCount: async (query) => {
+        orderQuery = query;
+        return [[], 42];
+      },
+    },
+    { findOneBy: async () => null },
+    {},
+    { adminView: async () => ({ enabled: false, keyId: null }) },
+  );
+
+  const result = await service.candidateSummary({ id: 4 }, 5_000);
+
+  assert.equal(result.ordersPage, 1_000);
+  assert.equal(result.ordersLimit, 20);
+  assert.equal(result.ordersTotal, 42);
+  assert.equal(orderQuery.skip, 19_980);
+  assert.equal(orderQuery.take, 20);
+});
+
+test("profile boost products cannot be created without a positive duration", async () => {
+  const service = new CandidatePremiumService({}, {}, {}, {}, {}, {});
+
+  await assert.rejects(
+    service.createProduct(
+      {
+        key: "profile-boost",
+        name: "Profile boost",
+        description: "Boost profile",
+        amountInr: 299,
+      },
+      { id: 1 },
+    ),
+    /must last at least one day/,
+  );
+});
+
+test("admin fulfillment updates lock and audit the order in one transaction", async () => {
+  const order = {
+    id: 12,
+    productKey: "resume-review",
+    amountPaise: 10000,
+    paymentStatus: "paid",
+    fulfillmentStatus: "pending",
+    fulfillmentNote: null,
+    fulfilledAt: null,
+  };
+  const transactionManager = {
+    marker: "transaction",
+    getRepository: () => ({
+      findOne: async (options) => {
+        assert.equal(options.where.id, 12);
+        assert.equal(options.lock.mode, "pessimistic_write");
+        return order;
+      },
+      save: async (value) => value,
+    }),
+  };
+  let auditManager;
+  const service = new CandidatePremiumService(
+    {
+      transaction: async (callback) =>
+        callback(transactionManager),
+    },
+    {},
+    {},
+    {},
+    {
+      record: async (_event, manager) => {
+        auditManager = manager;
+      },
+    },
+    {},
+  );
+  const result = await service.updateFulfillment(
+  12,
+  { status: "completed", note: "Delivered" },
+  { id: 99 },
+  );
+  assert.equal(result.fulfillmentStatus, "completed");
+  assert.equal(order.fulfillmentNote, "Delivered");
+  assert.equal(auditManager.marker, "transaction");
 });
 
 test("admin candidate revenue reports only paid orders and fills the last 12 IST months", async () => {

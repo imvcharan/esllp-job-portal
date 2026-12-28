@@ -8,7 +8,7 @@ import {
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { DataSource, Repository } from "typeorm";
+import { DataSource, EntityManager, In, Repository } from "typeorm";
 import { AuditService } from "../audit/audit.service";
 import { AuthenticatedUser } from "../auth/auth.types";
 import { RazorpayConfigurationService } from "../payments/razorpay-configuration.service";
@@ -47,16 +47,19 @@ export class CandidatePremiumService {
     private readonly razorpayConfiguration: RazorpayConfigurationService,
   ) {}
 
-  async candidateSummary(user: AuthenticatedUser) {
-    const [products, orders, profile, configuration] = await Promise.all([
+  async candidateSummary(user: AuthenticatedUser, requestedPage = 1) {
+    const ordersPage = Math.min(1_000, Math.max(1, requestedPage));
+    const ordersLimit = 20;
+    const [products, orderResult, profile, configuration] = await Promise.all([
       this.products.find({
         where: { enabled: true },
         order: { id: "ASC" },
       }),
-      this.orders.find({
+      this.orders.findAndCount({
         where: { userId: user.id },
-        order: { createdAt: "DESC" },
-        take: 20,
+        order: { createdAt: "DESC", id: "DESC" },
+        skip: (ordersPage - 1) * ordersLimit,
+        take: ordersLimit,
       }),
       this.profiles.findOneBy({ userId: user.id }),
       this.razorpayConfiguration.adminView(),
@@ -68,114 +71,311 @@ export class CandidatePremiumService {
         configuration.apiSecretConfigured &&
         Boolean(configuration.keyId),
       ),
+      profileVisibility: profile?.profileVisibility ?? null,
       premiumBoostUntil: profile?.premiumBoostUntil ?? null,
       products: products.map((product) => this.publicProduct(product)),
-      orders: orders.map((order) => this.publicOrder(order)),
+      orders: orderResult[0].map((order) => this.publicOrder(order)),
+      ordersPage,
+      ordersLimit,
+      ordersTotal: orderResult[1],
+      ordersHasMore:
+        ordersPage < 1_000 && ordersPage * ordersLimit < orderResult[1],
+      ordersPageLimitReached:
+        ordersPage === 1_000 && ordersPage * ordersLimit < orderResult[1],
     };
   }
 
-  async createCheckout(user: AuthenticatedUser, productKey: string) {
+  async createCheckout(
+    user: AuthenticatedUser,
+    productKey: string,
+    couponCode?: string,
+  ) {
     const product = await this.products.findOneBy({
       key: productKey,
       enabled: true,
     });
     if (!product) throw new NotFoundException("This service is not available.");
-    if (
-      product.key === "profile-boost" &&
-      !(await this.profiles.findOneBy({ userId: user.id }))
-    )
-      throw new BadRequestException(
-        "Complete your candidate profile before purchasing a profile boost.",
-      );
+    if (product.key === "profile-boost") {
+      const profile = await this.profiles.findOneBy({ userId: user.id });
+      if (!profile)
+        throw new BadRequestException(
+          "Complete your candidate profile before purchasing a profile boost.",
+        );
+      if (profile.profileVisibility !== "recruiters")
+        throw new BadRequestException(
+          "Set your profile visibility to recruiters before purchasing a profile boost.",
+        );
+      if (product.fulfillmentDays < 1)
+        throw new ServiceUnavailableException(
+          "The profile boost duration is not configured. Please contact support.",
+        );
+    }
     const credentials = await this.razorpayConfiguration.credentials();
     if (!credentials.enabled || !credentials.keyId || !credentials.apiSecret)
       throw new ServiceUnavailableException(
         "Candidate checkout is disabled or not configured. Please contact support.",
       );
 
-    const pendingOrder = await this.orders.findOne({
-      where: {
-        userId: user.id,
-        productKey: product.key,
-        paymentStatus: "pending",
-      },
-      order: { createdAt: "DESC" },
-    });
-    if (pendingOrder) {
-      const response = await this.razorpayRequest(
-        `/orders/${encodeURIComponent(pendingOrder.razorpayOrderId)}`,
-        { method: "GET" },
+    const normalizedCouponCode = couponCode?.trim().toUpperCase() || null;
+    return this.dataSource.transaction(async (manager) => {
+      const users = (await manager.query(
+        "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+        [user.id],
+      )) as Array<{ id: number }>;
+      if (!users.length)
+        throw new NotFoundException("Candidate account was not found.");
+      const orders = manager.getRepository(CandidatePremiumOrder);
+      const pendingOrder = await orders.findOne({
+        where: {
+          userId: user.id,
+          productKey: product.key,
+          paymentStatus: In(["pending", "expired"]),
+        },
+        order: { createdAt: "DESC" },
+      });
+      if (pendingOrder) {
+        const pendingResponse = await this.razorpayRequest(
+          `/orders/${encodeURIComponent(pendingOrder.razorpayOrderId)}`,
+          { method: "GET" },
+        );
+        if (pendingResponse.status === 404) {
+          pendingOrder.paymentStatus = "expired";
+          await orders.save(pendingOrder);
+          await manager.query(
+            `UPDATE payment_coupon_redemptions
+             SET status = 'released', updated_at = now()
+             WHERE order_id = $1 AND status = 'reserved'`,
+            [pendingOrder.id],
+          );
+        } else {
+          const existingOrder =
+            await this.readProviderResponse(pendingResponse);
+          const providerStatus = String(existingOrder.status);
+          if (providerStatus === "closed") {
+            pendingOrder.paymentStatus = "expired";
+            await orders.save(pendingOrder);
+            await manager.query(
+              `UPDATE payment_coupon_redemptions
+               SET status = 'released', updated_at = now()
+               WHERE order_id = $1 AND status = 'reserved'`,
+              [pendingOrder.id],
+            );
+          } else if (["created", "attempted"].includes(providerStatus)) {
+            if (
+              existingOrder.id !== pendingOrder.razorpayOrderId ||
+              existingOrder.amount !== pendingOrder.amountPaise ||
+              existingOrder.currency !== pendingOrder.currency
+            )
+              throw new ServiceUnavailableException(
+                "The pending Razorpay order does not match the recorded checkout.",
+              );
+            if ((pendingOrder.couponCode ?? null) !== normalizedCouponCode)
+              throw new ConflictException(
+                "Finish or wait for the existing checkout before starting another checkout for this service.",
+              );
+            if (pendingOrder.paymentStatus === "expired") {
+              pendingOrder.paymentStatus = "pending";
+              await orders.save(pendingOrder);
+            }
+            return this.checkoutPayload(
+              credentials.keyId,
+              pendingOrder.razorpayOrderId,
+              pendingOrder.amountPaise,
+              pendingOrder.productName,
+              user,
+            );
+          } else {
+            throw new ConflictException(
+              "The existing checkout is being processed. Please refresh your service history before trying again.",
+            );
+          }
+        }
+      }
+
+      let couponRedemptionId: number | null = null;
+      let discountAmountPaise = 0;
+      let couponReservationExpiresAt: Date | null = null;
+      if (normalizedCouponCode) {
+        const reservation = await this.reserveCoupon(
+          user,
+          normalizedCouponCode,
+          product.amountPaise,
+          manager,
+        );
+        couponRedemptionId = reservation.id;
+        discountAmountPaise = reservation.discountAmountPaise;
+        couponReservationExpiresAt = reservation.expiresAt;
+      }
+      const checkoutAmountPaise = product.amountPaise - discountAmountPaise;
+      const expiresAt =
+        couponReservationExpiresAt ?? new Date(Date.now() + 30 * 60 * 1000);
+      const receipt = `cp_${user.id}_${randomBytes(8).toString("hex")}`;
+      const response = await this.razorpayRequest("/orders", {
+        method: "POST",
+        body: JSON.stringify({
+          amount: checkoutAmountPaise,
+          currency: "INR",
+          receipt,
+          expire_by: Math.floor(expiresAt.getTime() / 1000),
+          notes: {
+            userId: String(user.id),
+            productKey: product.key,
+            couponCode: normalizedCouponCode ?? "",
+          },
+        }),
+      });
+      const payload = await this.readProviderResponse(response);
+      if (
+        typeof payload.id !== "string" ||
+        payload.amount !== checkoutAmountPaise ||
+        payload.currency !== "INR"
+      )
+        throw new ServiceUnavailableException(
+          "Razorpay returned an invalid order response.",
+        );
+      const created = await orders.save(
+        orders.create({
+          razorpayOrderId: payload.id as string,
+          razorpayPaymentId: null,
+          userId: user.id,
+          productKey: product.key,
+          productName: product.name,
+          productDescription: product.description,
+          amountPaise: checkoutAmountPaise,
+          couponCode: normalizedCouponCode,
+          discountAmountPaise,
+          fulfillmentDays: product.fulfillmentDays,
+          currency: "INR",
+          paymentStatus: "pending",
+          fulfillmentStatus: "pending",
+          fulfillmentNote: null,
+          paidAt: null,
+          fulfilledAt: null,
+        }),
       );
-      if (response.status !== 404) {
-        const existingOrder = await this.readProviderResponse(response);
-        if (
-          existingOrder.id === pendingOrder.razorpayOrderId &&
-          existingOrder.amount === pendingOrder.amountPaise &&
-          existingOrder.currency === pendingOrder.currency &&
-          ["created", "attempted"].includes(String(existingOrder.status))
-        )
-          return this.checkoutPayload(
-            credentials.keyId,
-            pendingOrder.razorpayOrderId,
-            pendingOrder.amountPaise,
-            pendingOrder.productName,
-            user,
+      if (couponRedemptionId !== null) {
+        const linked = (await manager.query(
+          `UPDATE payment_coupon_redemptions
+           SET order_id = $2, updated_at = now()
+           WHERE id = $1 AND status = 'reserved'
+           RETURNING id`,
+          [couponRedemptionId, created.id],
+        )) as Array<{ id: number }>;
+        if (!linked.length)
+          throw new ConflictException(
+            "The coupon reservation expired before checkout could be recorded. Please retry.",
           );
       }
-    }
-
-    const receipt = `cp_${user.id}_${randomBytes(8).toString("hex")}`;
-    const response = await this.razorpayRequest("/orders", {
-      method: "POST",
-      body: JSON.stringify({
-        amount: product.amountPaise,
-        currency: "INR",
-        receipt,
-        notes: { userId: String(user.id), productKey: product.key },
-      }),
-    });
-    const payload = await this.readProviderResponse(response);
-    if (
-      typeof payload.id !== "string" ||
-      payload.amount !== product.amountPaise ||
-      payload.currency !== "INR"
-    )
-      throw new ServiceUnavailableException(
-        "Razorpay returned an invalid order response.",
+      await this.audit.record(
+        {
+          actorUserId: user.id,
+          action: "candidate.premium_checkout_started",
+          targetType: "candidate_premium_order",
+          targetId: created.id,
+          details: {
+            productKey: product.key,
+            amountPaise: checkoutAmountPaise,
+            discountAmountPaise,
+            couponCode: normalizedCouponCode,
+          },
+        },
+        manager,
       );
-
-    const order = await this.orders.save(
-      this.orders.create({
-        razorpayOrderId: payload.id,
-        razorpayPaymentId: null,
-        userId: user.id,
-        productKey: product.key,
-        productName: product.name,
-        productDescription: product.description,
-        amountPaise: product.amountPaise,
-        fulfillmentDays: product.fulfillmentDays,
-        currency: "INR",
-        paymentStatus: "pending",
-        fulfillmentStatus: "pending",
-        fulfillmentNote: null,
-        paidAt: null,
-        fulfilledAt: null,
-      }),
-    );
-    await this.audit.record({
-      actorUserId: user.id,
-      action: "candidate.premium_checkout_started",
-      targetType: "candidate_premium_order",
-      targetId: order.id,
-      details: { productKey: product.key, amountPaise: product.amountPaise },
+      return this.checkoutPayload(
+        credentials.keyId,
+        payload.id,
+        checkoutAmountPaise,
+        product.name,
+        user,
+      );
     });
-    return this.checkoutPayload(
-      credentials.keyId,
-      payload.id,
-      product.amountPaise,
-      product.name,
-      user,
-    );
+  }
+
+  private async reserveCoupon(
+    user: AuthenticatedUser,
+    code: string,
+    amountPaise: number,
+    transactionManager?: EntityManager,
+  ) {
+    const reserve = async (manager: EntityManager) => {
+      const coupons = (await manager.query(
+        `SELECT id, discount_type AS "discountType",
+                discount_value_paise AS "discountValuePaise",
+                max_redemptions AS "maxRedemptions",
+                starts_at AS "startsAt", ends_at AS "endsAt", is_active AS "isActive"
+         FROM payment_coupons
+         WHERE code = $1
+         FOR UPDATE`,
+        [code],
+      )) as Array<{
+        id: number;
+        discountType: "percentage" | "fixed";
+        discountValuePaise: number;
+        maxRedemptions: number | null;
+        startsAt: Date | null;
+        endsAt: Date | null;
+        isActive: boolean;
+      }>;
+      const coupon = coupons[0];
+      const now = new Date();
+      if (
+        !coupon ||
+        !coupon.isActive ||
+        (coupon.startsAt && coupon.startsAt > now) ||
+        (coupon.endsAt && coupon.endsAt <= now)
+      )
+        throw new BadRequestException("This coupon is not currently valid.");
+      const discountAmountPaise =
+        coupon.discountType === "percentage"
+          ? Math.floor((amountPaise * coupon.discountValuePaise) / 10_000)
+          : coupon.discountValuePaise;
+      if (discountAmountPaise < 1 || discountAmountPaise >= amountPaise)
+        throw new BadRequestException(
+          "This coupon cannot be applied to the selected service.",
+        );
+      await manager.query(
+        `UPDATE payment_coupon_redemptions
+         SET status = 'released', updated_at = now()
+         WHERE coupon_id = $1 AND status = 'reserved' AND expires_at <= now()`,
+        [coupon.id],
+      );
+      const counts = (await manager.query(
+        `SELECT COUNT(*)::int AS count
+         FROM payment_coupon_redemptions
+         WHERE coupon_id = $1 AND status IN ('reserved', 'redeemed')
+           AND (status = 'redeemed' OR expires_at > now())`,
+        [coupon.id],
+      )) as Array<{ count: number }>;
+      if (
+        coupon.maxRedemptions !== null &&
+        counts[0].count >= coupon.maxRedemptions
+      )
+        throw new BadRequestException(
+          "This coupon has reached its redemption limit.",
+        );
+      const expiresAt = new Date(now.getTime() + 30 * 60 * 1000);
+      const rows = (await manager.query(
+        `INSERT INTO payment_coupon_redemptions
+           (coupon_id, user_id, status, discount_amount_paise, expires_at)
+         VALUES ($1, $2, 'reserved', $3, $4)
+         RETURNING id`,
+        [coupon.id, user.id, discountAmountPaise, expiresAt],
+      )) as Array<{ id: number }>;
+      await this.audit.record(
+        {
+          actorUserId: user.id,
+          action: "payment.coupon_reserved",
+          targetType: "payment_coupon_redemption",
+          targetId: rows[0].id,
+          details: { code, discountAmountPaise },
+        },
+        manager,
+      );
+      return { id: rows[0].id, discountAmountPaise, expiresAt };
+    };
+    return transactionManager
+      ? reserve(transactionManager)
+      : this.dataSource.transaction(reserve);
   }
 
   async verifyPayment(
@@ -359,6 +559,10 @@ export class CandidatePremiumService {
       refund.amount < 1
     )
       throw new BadRequestException("The Razorpay refund event is malformed.");
+    const providerRefundId = refund.id;
+    const paymentReference = refund.payment_id;
+    const providerReceipt =
+      typeof refund.receipt === "string" ? refund.receipt : null;
     const refundAmount = refund.amount;
 
     return this.dataSource.transaction(async (manager) => {
@@ -369,7 +573,7 @@ export class CandidatePremiumService {
          FROM candidate_premium_orders
          WHERE razorpay_payment_id = $1
          FOR UPDATE`,
-        [refund.payment_id],
+        [paymentReference],
       )) as Array<{
         id: number;
         userId: number | null;
@@ -379,24 +583,64 @@ export class CandidatePremiumService {
       }>;
       const order = orders[0];
       if (!order) return { received: true, ignored: true };
-      const inserted = (await manager.query(
-        `INSERT INTO payment_refunds (
-           payment_source, payment_reference, amount_paise, reason,
-           status, provider_refund_id, processed_at
-         )
-         VALUES ('candidate', $1, $2, 'Razorpay refund', 'processed', $3, now())
-         ON CONFLICT (provider_refund_id) DO NOTHING
-         RETURNING id`,
-        [refund.payment_id, refundAmount, refund.id],
-      )) as Array<{ id: number }>;
-      if (!inserted.length) return { received: true, duplicate: true };
+      const existingRefunds = (await manager.query(
+        `SELECT id, amount_paise AS "amountPaise", status
+         FROM payment_refunds
+         WHERE payment_source = 'candidate'
+           AND payment_reference = $1
+           AND (provider_refund_id = $2 OR provider_receipt = $3)
+         FOR UPDATE`,
+        [paymentReference, providerRefundId, providerReceipt],
+      )) as Array<{ id: number; amountPaise: number; status: string }>;
+      const existingRefund = existingRefunds[0];
+      if (existingRefund && Number(existingRefund.amountPaise) !== refundAmount)
+        throw new BadRequestException(
+          "The Razorpay refund amount does not match the recorded refund request.",
+        );
+      if (existingRefund?.status === "processed")
+        return { received: true, duplicate: true };
+      if (existingRefund) {
+        await manager.query(
+          `UPDATE payment_refunds
+           SET provider_refund_id = $2, status = 'processed',
+               processing_error = NULL, processed_at = now(), updated_at = now()
+           WHERE id = $1`,
+          [existingRefund.id, providerRefundId],
+        );
+      } else {
+        const inserted = (await manager.query(
+          `INSERT INTO payment_refunds (
+             payment_source, payment_reference, amount_paise, reason,
+             status, provider_refund_id, processed_at
+           )
+           VALUES ('candidate', $1, $2, 'Razorpay refund', 'processed', $3, now())
+           ON CONFLICT (provider_refund_id) DO NOTHING
+           RETURNING id`,
+          [paymentReference, refundAmount, providerRefundId],
+        )) as Array<{ id: number }>;
+        if (!inserted.length) return { received: true, duplicate: true };
+        await this.audit.record(
+          {
+            actorUserId: null,
+            action: "payment.refund_provider_processed",
+            targetType: "payment_refund",
+            targetId: providerRefundId,
+            details: {
+              paymentSource: "candidate",
+              paymentReference,
+              amountPaise: refundAmount,
+            },
+          },
+          manager,
+        );
+      }
       const totals = (await manager.query(
         `SELECT COALESCE(SUM(amount_paise), 0)::bigint AS refunded
          FROM payment_refunds
          WHERE payment_source = 'candidate'
            AND payment_reference = $1
            AND status = 'processed'`,
-        [refund.payment_id],
+        [paymentReference],
       )) as Array<{ refunded: number | string }>;
       const refunded = Number(totals[0]?.refunded ?? 0);
       if (refunded > order.amountPaise)
@@ -406,6 +650,23 @@ export class CandidatePremiumService {
       const capturedAmount = Number(order.amountPaise);
       const priorRefunded = refunded - refundAmount;
       const fullyRefunded = refunded === capturedAmount;
+      if (existingRefund) {
+        await this.audit.record(
+          {
+            actorUserId: null,
+            action: "payment.refund_provider_processed",
+            targetType: "payment_refund",
+            targetId: existingRefund.id,
+            details: {
+              paymentSource: "candidate",
+              paymentReference,
+              providerRefundId,
+              amountPaise: refundAmount,
+            },
+          },
+          manager,
+        );
+      }
       await manager.query(
         `UPDATE candidate_premium_orders
          SET payment_status = $2,
@@ -456,33 +717,44 @@ export class CandidatePremiumService {
     actor: AuthenticatedUser,
   ) {
     const key = dto.key.trim();
-    if (await this.products.findOneBy({ key }))
-      throw new ConflictException(
-        "A candidate service with this key already exists.",
+    if (key === "profile-boost" && (dto.fulfillmentDays ?? 0) < 1)
+      throw new BadRequestException(
+        "A profile boost must last at least one day.",
       );
     if (dto.fulfillmentDays && key !== "profile-boost")
       throw new BadRequestException(
         "Fulfillment days can only be set for profile boosts.",
       );
-    const product = this.products.create({
-      key,
-      name: dto.name.trim(),
-      description: dto.description.trim(),
-      amountPaise: Math.round(dto.amountInr * 100),
-      fulfillmentDays: dto.fulfillmentDays ?? 0,
-      enabled: dto.enabled ?? true,
-    });
-    const saved = await this.products.save(product);
-    await this.audit.record({
-      actorUserId: actor.id,
-      action: "admin.candidate_premium_product_created",
-      targetType: "candidate_premium_product",
-      targetId: saved.key,
-      details: {
-        amountPaise: saved.amountPaise,
-        enabled: saved.enabled,
-        fulfillmentDays: saved.fulfillmentDays,
-      },
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const products = manager.getRepository(CandidatePremiumProduct);
+      if (await products.findOneBy({ key }))
+        throw new ConflictException(
+          "A candidate service with this key already exists.",
+        );
+      const product = products.create({
+        key,
+        name: dto.name.trim(),
+        description: dto.description.trim(),
+        amountPaise: Math.round(dto.amountInr * 100),
+        fulfillmentDays: dto.fulfillmentDays ?? 0,
+        enabled: dto.enabled ?? true,
+      });
+      const created = await products.save(product);
+      await this.audit.record(
+        {
+          actorUserId: actor.id,
+          action: "admin.candidate_premium_product_created",
+          targetType: "candidate_premium_product",
+          targetId: created.key,
+          details: {
+            amountPaise: created.amountPaise,
+            enabled: created.enabled,
+            fulfillmentDays: created.fulfillmentDays,
+          },
+        },
+        manager,
+      );
+      return created;
     });
     return this.publicProduct(saved);
   }
@@ -492,8 +764,6 @@ export class CandidatePremiumService {
     dto: UpdateCandidatePremiumProductDto,
     actor: AuthenticatedUser,
   ) {
-    const product = await this.products.findOneBy({ key });
-    if (!product) throw new NotFoundException("Premium service was not found.");
     if (
       key === "profile-boost" &&
       dto.fulfillmentDays !== undefined &&
@@ -510,41 +780,65 @@ export class CandidatePremiumService {
       throw new BadRequestException(
         "Fulfillment days can only be set for profile boosts.",
       );
-    if (dto.name !== undefined) product.name = dto.name.trim();
-    product.amountPaise = Math.round(dto.amountInr * 100);
-    if (dto.fulfillmentDays !== undefined)
-      product.fulfillmentDays = dto.fulfillmentDays;
-    if (dto.enabled !== undefined) product.enabled = dto.enabled;
-    if (dto.description !== undefined)
-      product.description = dto.description.trim();
-    const saved = await this.products.save(product);
-    await this.audit.record({
-      actorUserId: actor.id,
-      action: "admin.candidate_premium_product_updated",
-      targetType: "candidate_premium_product",
-      targetId: saved.key,
-      details: {
-        name: saved.name,
-        amountPaise: saved.amountPaise,
-        enabled: saved.enabled,
-        fulfillmentDays: saved.fulfillmentDays,
-      },
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const products = manager.getRepository(CandidatePremiumProduct);
+      const product = await products.findOne({
+        where: { key },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!product)
+        throw new NotFoundException("Premium service was not found.");
+      if (dto.name !== undefined) product.name = dto.name.trim();
+      product.amountPaise = Math.round(dto.amountInr * 100);
+      if (dto.fulfillmentDays !== undefined)
+        product.fulfillmentDays = dto.fulfillmentDays;
+      if (dto.enabled !== undefined) product.enabled = dto.enabled;
+      if (dto.description !== undefined)
+        product.description = dto.description.trim();
+      const updated = await products.save(product);
+      await this.audit.record(
+        {
+          actorUserId: actor.id,
+          action: "admin.candidate_premium_product_updated",
+          targetType: "candidate_premium_product",
+          targetId: updated.key,
+          details: {
+            name: updated.name,
+            amountPaise: updated.amountPaise,
+            enabled: updated.enabled,
+            fulfillmentDays: updated.fulfillmentDays,
+          },
+        },
+        manager,
+      );
+      return updated;
     });
     return this.publicProduct(saved);
   }
 
   async disableProduct(key: string, reason: string, actor: AuthenticatedUser) {
-    const product = await this.products.findOneBy({ key });
-    if (!product) throw new NotFoundException("Premium service was not found.");
-    if (!product.enabled) return this.publicProduct(product);
-    product.enabled = false;
-    const saved = await this.products.save(product);
-    await this.audit.record({
-      actorUserId: actor.id,
-      action: "admin.candidate_premium_product_disabled",
-      targetType: "candidate_premium_product",
-      targetId: saved.key,
-      details: { reason: reason.trim() },
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const products = manager.getRepository(CandidatePremiumProduct);
+      const product = await products.findOne({
+        where: { key },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!product)
+        throw new NotFoundException("Premium service was not found.");
+      if (!product.enabled) return product;
+      product.enabled = false;
+      const disabled = await products.save(product);
+      await this.audit.record(
+        {
+          actorUserId: actor.id,
+          action: "admin.candidate_premium_product_disabled",
+          targetType: "candidate_premium_product",
+          targetId: disabled.key,
+          details: { reason: reason.trim() },
+        },
+        manager,
+      );
+      return disabled;
     });
     return this.publicProduct(saved);
   }
@@ -582,6 +876,32 @@ export class CandidatePremiumService {
     await this.audit.record({
       actorUserId: user.id,
       action: "candidate.premium_invoice_accessed",
+      targetType: "candidate_premium_order",
+      targetId: order.id,
+      details: { invoiceId: order.invoiceId },
+    });
+    return { invoiceUrl };
+  }
+
+  async adminInvoiceUrl(actor: AuthenticatedUser, orderId: number) {
+    const order = await this.orders.findOneBy({ id: orderId });
+    if (!order?.invoiceId)
+      throw new NotFoundException(
+        "An invoice is not available for this order.",
+      );
+    const response = await this.razorpayRequest(
+      `/invoices/${encodeURIComponent(order.invoiceId)}`,
+      { method: "GET" },
+    );
+    const invoice = await this.readProviderResponse(response);
+    if (invoice.id !== order.invoiceId || typeof invoice.short_url !== "string")
+      throw new ServiceUnavailableException(
+        "The payment provider did not return this invoice.",
+      );
+    const invoiceUrl = this.trustedInvoiceUrl(invoice.short_url);
+    await this.audit.record({
+      actorUserId: actor.id,
+      action: "admin.candidate_premium_invoice_accessed",
       targetType: "candidate_premium_order",
       targetId: order.id,
       details: { invoiceId: order.invoiceId },
@@ -733,37 +1053,49 @@ export class CandidatePremiumService {
     dto: UpdateCandidatePremiumFulfillmentDto,
     actor: AuthenticatedUser,
   ) {
-    const order = await this.orders.findOneBy({ id: orderId });
-    if (!order) throw new NotFoundException("Premium order was not found.");
-    if (!["paid", "partially_refunded"].includes(order.paymentStatus))
-      throw new BadRequestException("Only paid orders can be fulfilled.");
-    if (order.productKey === "profile-boost")
-      throw new BadRequestException(
-        "Profile boosts are activated automatically after payment.",
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const orders = manager.getRepository(CandidatePremiumOrder);
+      const order = await orders.findOne({
+        where: { id: orderId },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!order) throw new NotFoundException("Premium order was not found.");
+      if (!["paid", "partially_refunded"].includes(order.paymentStatus))
+        throw new BadRequestException("Only paid orders can be fulfilled.");
+      if (order.productKey === "profile-boost")
+        throw new BadRequestException(
+          "Profile boosts are activated automatically after payment.",
+        );
+      if (
+        ["completed", "cancelled"].includes(order.fulfillmentStatus) &&
+        order.fulfillmentStatus !== dto.status
+      )
+        throw new ConflictException(
+          "A completed fulfillment cannot be changed.",
+        );
+      if (order.fulfillmentStatus === "in_progress" && dto.status === "pending")
+        throw new ConflictException(
+          "A service in progress cannot be returned to pending.",
+        );
+      if (dto.status === "completed") {
+        order.fulfilledAt = new Date();
+      } else if (dto.status === "cancelled") {
+        order.fulfilledAt = null;
+      }
+      order.fulfillmentStatus = dto.status as CandidatePremiumFulfillmentStatus;
+      order.fulfillmentNote = dto.note?.trim() || null;
+      const updated = await orders.save(order);
+      await this.audit.record(
+        {
+          actorUserId: actor.id,
+          action: "admin.candidate_premium_fulfillment_updated",
+          targetType: "candidate_premium_order",
+          targetId: updated.id,
+          details: { fulfillmentStatus: updated.fulfillmentStatus },
+        },
+        manager,
       );
-    if (
-      ["completed", "cancelled"].includes(order.fulfillmentStatus) &&
-      order.fulfillmentStatus !== dto.status
-    )
-      throw new ConflictException("A completed fulfillment cannot be changed.");
-    if (order.fulfillmentStatus === "in_progress" && dto.status === "pending")
-      throw new ConflictException(
-        "A service in progress cannot be returned to pending.",
-      );
-    if (dto.status === "completed") {
-      order.fulfilledAt = new Date();
-    } else if (dto.status === "cancelled") {
-      order.fulfilledAt = null;
-    }
-    order.fulfillmentStatus = dto.status as CandidatePremiumFulfillmentStatus;
-    order.fulfillmentNote = dto.note?.trim() || null;
-    const saved = await this.orders.save(order);
-    await this.audit.record({
-      actorUserId: actor.id,
-      action: "admin.candidate_premium_fulfillment_updated",
-      targetType: "candidate_premium_order",
-      targetId: saved.id,
-      details: { fulfillmentStatus: saved.fulfillmentStatus },
+      return updated;
     });
     return this.publicOrder(saved);
   }
@@ -812,7 +1144,10 @@ export class CandidatePremiumService {
       });
       if (!lockedOrder)
         throw new NotFoundException("Payment order was not found.");
-      if (lockedOrder.paymentStatus !== "pending") {
+      if (
+        lockedOrder.paymentStatus !== "pending" &&
+        lockedOrder.paymentStatus !== "expired"
+      ) {
         if (lockedOrder.razorpayPaymentId !== paymentId)
           throw new ConflictException(
             "This order was verified with another payment.",
@@ -823,6 +1158,14 @@ export class CandidatePremiumService {
         }
         return { order: lockedOrder, changed: false };
       }
+      if (
+        lockedOrder.paymentStatus === "expired" &&
+        lockedOrder.razorpayPaymentId !== null &&
+        lockedOrder.razorpayPaymentId !== paymentId
+      )
+        throw new ConflictException(
+          "This expired order was verified with another payment.",
+        );
 
       const product = await manager
         .getRepository(CandidatePremiumProduct)
@@ -856,22 +1199,42 @@ export class CandidatePremiumService {
         lockedOrder.fulfilledAt = now;
         lockedOrder.fulfillmentNote = "Profile boost activated automatically.";
       }
+      if (lockedOrder.couponCode) {
+        const redemptions = (await manager.query(
+          `UPDATE payment_coupon_redemptions
+           SET status = 'redeemed', updated_at = now()
+           WHERE order_id = $1 AND status IN ('reserved', 'released')
+           RETURNING coupon_id AS "couponId"`,
+          [lockedOrder.id],
+        )) as Array<{ couponId: number }>;
+        if (redemptions[0]) {
+          await manager.query(
+            `UPDATE payment_coupons
+             SET redeemed_count = redeemed_count + 1, updated_at = now()
+             WHERE id = $1`,
+            [redemptions[0].couponId],
+          );
+        }
+      }
+      const savedOrder = await orderRepository.save(lockedOrder);
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          action: "candidate.premium_payment_verified",
+          targetType: "candidate_premium_order",
+          targetId: savedOrder.id,
+          details: {
+            productKey: savedOrder.productKey,
+            amountPaise: savedOrder.amountPaise,
+          },
+        },
+        manager,
+      );
       return {
-        order: await orderRepository.save(lockedOrder),
+        order: savedOrder,
         changed: true,
       };
     });
-    if (result.changed)
-      await this.audit.record({
-        actorUserId: userId,
-        action: "candidate.premium_payment_verified",
-        targetType: "candidate_premium_order",
-        targetId: result.order.id,
-        details: {
-          productKey: result.order.productKey,
-          amountPaise: result.order.amountPaise,
-        },
-      });
     return result;
   }
 
@@ -882,6 +1245,8 @@ export class CandidatePremiumService {
       productName: order.productName,
       productDescription: order.productDescription,
       amountInr: order.amountPaise / 100,
+      couponCode: order.couponCode,
+      discountAmountInr: order.discountAmountPaise / 100,
       fulfillmentDays: order.fulfillmentDays,
       currency: order.currency,
       paymentStatus: order.paymentStatus,

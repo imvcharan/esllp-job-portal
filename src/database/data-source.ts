@@ -102,7 +102,27 @@ import { EmployerJobLifecycleAndTrust1729000000058 } from "./migrations/17290000
 import { ApplicantInboxAndResumeSearch1729000000059 } from "./migrations/1729000000059-ApplicantInboxAndResumeSearch";
 import { InterviewLifecycleAndFeedback1729000000060 } from "./migrations/1729000000060-InterviewLifecycleAndFeedback";
 import { EmployerInterviewFeedback } from "../employers/employer-interview-feedback.entity";
+import { EmployerInterviewParticipant } from "../employers/employer-interview-participant.entity";
+import { AtsWorkflowImprovements1729000000065 } from "./migrations/1729000000065-AtsWorkflowImprovements";
 import { EmployerBillingProfile1729000000061 } from "./migrations/1729000000061-EmployerBillingProfile";
+import { CandidateProfilePreferencesAndScanState1729000000062 } from "./migrations/1729000000062-CandidateProfilePreferencesAndScanState";
+import { ContentResourceMetadata1729000000066 } from "./migrations/1729000000066-ContentResourceMetadata";
+import { CandidateRecommendationFeedback } from "../users/candidate-recommendation-feedback.entity";
+import { CandidateRecommendationFeedback1729000000067 } from "./migrations/1729000000067-CandidateRecommendationFeedback";
+import { EmployerCandidateMatchReview } from "../employers/employer-candidate-match-review.entity";
+import { PreferredJobSkillsAndCandidateMatchReviews1729000000068 } from "./migrations/1729000000068-PreferredJobSkillsAndCandidateMatchReviews";
+import { FeaturedPlacementControls1729000000069 } from "./migrations/1729000000069-FeaturedPlacementControls";
+import { SupportCase } from "../support/support-case.entity";
+import { SupportCaseMessage } from "../support/support-case-message.entity";
+import { SupportCases1729000000070 } from "./migrations/1729000000070-SupportCases";
+import { CmsEditorialSeoBannersEmailVersions1729000000071 } from "./migrations/1729000000071-CmsEditorialSeoBannersEmailVersions";
+import { BillingReconciliationAndCouponRedemptions1729000000072 } from "./migrations/1729000000072-BillingReconciliationAndCouponRedemptions";
+import { ConfigurableAdminRolePermissions1729000000073 } from "./migrations/1729000000073-ConfigurableAdminRolePermissions";
+import { EmployerCommercialProductsAndRequests1729000000074 } from "./migrations/1729000000074-EmployerCommercialProductsAndRequests";
+import { CommercialRefundSource1729000000075 } from "./migrations/1729000000075-CommercialRefundSource";
+import { EmployerCommercialProduct } from "../payments/employer-commercial-product.entity";
+import { EmployerCommercialOrder } from "../payments/employer-commercial-order.entity";
+import { EmployerCommercialRequest } from "../employers/commercial-request.entity";
 
 export const AppDataSource = new DataSource({
   ...getDatabaseConfig(),
@@ -124,6 +144,7 @@ export const AppDataSource = new DataSource({
     EmployerApplicationTag,
     EmployerInterview,
     EmployerInterviewFeedback,
+    EmployerInterviewParticipant,
     UserNotification,
     RazorpayWebhookEvent,
     CandidateSavedSearch,
@@ -145,6 +166,13 @@ export const AppDataSource = new DataSource({
     SuperadminMfa,
     SuperadminMfaRecoveryCode,
     CandidateQuickApplyPreference,
+    CandidateRecommendationFeedback,
+    EmployerCandidateMatchReview,
+    SupportCase,
+    SupportCaseMessage,
+    EmployerCommercialProduct,
+    EmployerCommercialOrder,
+    EmployerCommercialRequest,
   ],
   migrations: [
     CreateJobsTable1729000000000,
@@ -208,7 +236,19 @@ export const AppDataSource = new DataSource({
     EmployerJobLifecycleAndTrust1729000000058,
     ApplicantInboxAndResumeSearch1729000000059,
     InterviewLifecycleAndFeedback1729000000060,
+    AtsWorkflowImprovements1729000000065,
     EmployerBillingProfile1729000000061,
+    CandidateProfilePreferencesAndScanState1729000000062,
+    ContentResourceMetadata1729000000066,
+    CandidateRecommendationFeedback1729000000067,
+    PreferredJobSkillsAndCandidateMatchReviews1729000000068,
+    FeaturedPlacementControls1729000000069,
+    SupportCases1729000000070,
+    CmsEditorialSeoBannersEmailVersions1729000000071,
+    BillingReconciliationAndCouponRedemptions1729000000072,
+    ConfigurableAdminRolePermissions1729000000073,
+    EmployerCommercialProductsAndRequests1729000000074,
+    CommercialRefundSource1729000000075,
   ],
   synchronize: false,
 });

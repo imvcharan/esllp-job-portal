@@ -40,12 +40,42 @@ test("saving quick-apply choices records explicit per-job consent and audits it"
     includeResume: false,
     shareProfile: false,
   });
-
   assert.equal(result.includeResume, false);
   assert.equal(result.shareProfile, false);
   assert.ok(result.consentedAt instanceof Date);
   assert.equal(audits[0].action, "candidate.quick_apply_preferences_saved");
   assert.equal(audits[0].targetId, 7);
+});
+
+test("saving quick-apply choices rejects a resume until its scan is clean", async () => {
+  const service = Object.create(CandidateApplicationsService.prototype);
+  service.jobsRepository = {
+    findOneBy: async () => ({
+      id: 7,
+      isActive: true,
+      applicationQuestions: [],
+      requiredDocuments: [],
+    }),
+  };
+  service.applicationsRepository = { findOne: async () => null };
+  service.profilesRepository = {
+    findOneBy: async () => ({
+      resumePath: "42/resume/current.pdf",
+      resumeFileName: "current.pdf",
+      shareProfileOnApplication: false,
+      profileVisibility: "private",
+    }),
+  };
+  service.fileStorage = { scanStatus: async () => "pending" };
+
+  await assert.rejects(
+    () =>
+      service.saveQuickApplyPreference({ id: 42 }, 7, {
+        includeResume: true,
+        shareProfile: false,
+      }),
+    /must pass its security scan/,
+  );
 });
 
 test("quick apply requires saved per-job sharing consent and uses those choices", async () => {

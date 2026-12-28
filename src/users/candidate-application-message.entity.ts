@@ -12,6 +12,11 @@ import { User } from "./user.entity";
 
 @Entity({ name: "candidate_application_messages" })
 @Index(["applicationId", "createdAt"])
+@Index(
+  "UQ_candidate_application_messages_idempotency",
+  ["applicationId", "senderUserId", "idempotencyKey"],
+  { unique: true, where: `"idempotency_key" IS NOT NULL` },
+)
 export class CandidateApplicationMessage {
   @PrimaryGeneratedColumn()
   id!: number;
@@ -32,6 +37,9 @@ export class CandidateApplicationMessage {
 
   @Column({ type: "text" })
   message!: string;
+
+  @Column({ name: "idempotency_key", type: "uuid", nullable: true })
+  idempotencyKey!: string | null;
 
   @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt!: Date;

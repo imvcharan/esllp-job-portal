@@ -25,6 +25,10 @@ import { UserRole } from "./user.entity";
 import { CandidateProfileService } from "./candidate-profile.service";
 import { UpdateCandidateProfileDto } from "./dto/update-candidate-profile.dto";
 import { CandidateFileScanService } from "./candidate-file-scan.service";
+import {
+  candidateDocumentMaximumBytes,
+  validateCandidateDocument,
+} from "./candidate-document-validation";
 
 @Controller("candidate/profile")
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -110,7 +114,9 @@ export class CandidateProfileController {
   @Header("Cache-Control", "private, no-store")
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @UseInterceptors(
-    FileInterceptor("file", { limits: { fileSize: 8 * 1024 * 1024 } }),
+    FileInterceptor("file", {
+      limits: { fileSize: candidateDocumentMaximumBytes },
+    }),
   )
   async uploadResume(
     @CurrentUser() user: AuthenticatedUser,
@@ -119,28 +125,17 @@ export class CandidateProfileController {
     if (!file) {
       throw new BadRequestException("Choose a PDF or DOCX resume to upload.");
     }
-    const isPdf =
-      file.buffer.subarray(0, 5).toString("ascii") === "%PDF-" &&
-      (file.mimetype === "application/pdf" ||
-        file.originalname.toLowerCase().endsWith(".pdf"));
-    const isDocx =
-      file.buffer.subarray(0, 4).toString("ascii") === "PK\u0003\u0004" &&
-      (file.mimetype ===
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-        file.originalname.toLowerCase().endsWith(".docx"));
-    if (!isPdf && !isDocx) {
-      throw new BadRequestException(
-        "Resume uploads must be valid PDF or DOCX documents.",
-      );
-    }
+    const document = validateCandidateDocument(
+      file.buffer,
+      file.mimetype,
+      file.originalname,
+    );
     await this.fileScan.scan(file.buffer);
     return this.profileService.uploadResume(
       user,
       file.buffer,
       file.originalname,
-      isPdf
-        ? "application/pdf"
-        : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      document.mimeType,
     );
   }
 

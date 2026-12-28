@@ -16,8 +16,11 @@ import { AuthenticatedUser } from "../auth/auth.types";
 import { CurrentUser } from "../auth/current-user.decorator";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { Roles } from "../auth/roles.decorator";
+import { AdminPermissions } from "../auth/admin-permissions";
 import { RolesGuard } from "../auth/roles.guard";
 import { UserRole } from "../users/user.entity";
+import { InjectDataSource } from "@nestjs/typeorm";
+import { DataSource } from "typeorm";
 import { JobQueueService } from "../infrastructure/job-queue.service";
 import { OpenSearchService } from "../infrastructure/open-search.service";
 import { RedisCacheService } from "../infrastructure/redis-cache.service";
@@ -32,6 +35,7 @@ import { InterviewReminderService } from "../employers/interview-reminder.servic
 @Controller("admin/background-jobs")
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.SUPERADMIN)
+@AdminPermissions("operations")
 export class AdminBackgroundJobsController {
   constructor(
     private readonly queues: JobQueueService,
@@ -40,6 +44,7 @@ export class AdminBackgroundJobsController {
     private readonly emailDelivery: EmailDeliveryService,
     private readonly audit: AuditService,
     private readonly privateFiles: CandidatePrivateFileProcessor,
+    @InjectDataSource() private readonly dataSource: DataSource,
     @Optional()
     @Inject(WorkerHeartbeatService)
     private readonly workerHeartbeats: WorkerHeartbeatService | null = null,
@@ -85,6 +90,27 @@ export class AdminBackgroundJobsController {
       jobAlerts,
       whatsappOutbox,
     };
+  }
+
+  @Post("private-files/scans/retry")
+  async retryFailedPrivateFileScans(
+    @Body() dto: RetrySearchIndexRecordDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.dataSource.transaction(async (manager) => {
+      const queued = await this.privateFiles.retryFailedScans(manager);
+      await this.audit.record(
+        {
+          actorUserId: user.id,
+          action: "admin.private_file_scans_retried",
+          targetType: "candidate_private_file_scans",
+          targetId: "failed-batch",
+          details: { reason: dto.reason.trim(), queued },
+        },
+        manager,
+      );
+      return { queued };
+    });
   }
 
   @Post("indexing/:id/retry")

@@ -1,6 +1,5 @@
 import {
   Column,
-  Check,
   CreateDateColumn,
   Entity,
   Index,
@@ -17,10 +16,6 @@ import { User } from "./user.entity";
   unique: true,
   where: `"status" <> 'withdrawn'`,
 })
-@Check(
-  "CHK_candidate_application_status",
-  `"status" IN ('submitted', 'in_review', 'interview', 'offer', 'rejected', 'withdrawn', 'withdrawal_requested', 'offer_accepted', 'offer_declined', 'hired')`,
-)
 export class CandidateApplication {
   @PrimaryGeneratedColumn()
   id!: number;

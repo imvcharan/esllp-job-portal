@@ -6,8 +6,6 @@ export class UpdateCandidateDeletionRequestDto {
     CandidateDeletionRequestStatus.REVIEWING,
     CandidateDeletionRequestStatus.DEFERRED,
     CandidateDeletionRequestStatus.APPROVED,
-    CandidateDeletionRequestStatus.SCHEDULED,
-    CandidateDeletionRequestStatus.CANCELLED,
   ])
   status!: CandidateDeletionRequestStatus;
 

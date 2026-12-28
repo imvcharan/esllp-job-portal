@@ -33,10 +33,25 @@ async function bootstrap(): Promise<void> {
     );
   }
   if (process.env.NODE_ENV === "production") {
-    const warnings: string[] = [];
-    if (!process.env.PUBLIC_APP_URL?.trim()) {
-      warnings.push("PUBLIC_APP_URL");
+    const publicAppUrl = process.env.PUBLIC_APP_URL?.trim();
+    let publicAppOrigin: URL | undefined;
+    try {
+      if (publicAppUrl) publicAppOrigin = new URL(publicAppUrl);
+    } catch {
+      throw new Error(
+        "PUBLIC_APP_URL must be a valid absolute HTTP(S) URL in production.",
+      );
     }
+    if (
+      !publicAppOrigin ||
+      publicAppOrigin.protocol !== "https:" ||
+      ["localhost", "127.0.0.1", "[::1]"].includes(publicAppOrigin.hostname)
+    ) {
+      throw new Error(
+        "PUBLIC_APP_URL must be a public HTTPS URL in production; localhost URLs are only valid for local development.",
+      );
+    }
+    const warnings: string[] = [];
     if (
       !process.env.SUPABASE_URL?.trim() ||
       !process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
@@ -84,25 +99,49 @@ async function bootstrap(): Promise<void> {
   app.use(helmet({ contentSecurityPolicy: false }));
   app.use(cookieParser());
   app.use(createRequestContextMiddleware());
-  app.useStaticAssets(resolve(process.cwd(), "public"), {
-    index: "index.html",
-  });
+  app.useStaticAssets(resolve(process.cwd(), "public"), { index: false });
   app.use((request: Request, response: Response, next: NextFunction) => {
     const path = request.path;
+    if (request.method === "GET" && ["/admin", "/admin/"].includes(path)) {
+      response.sendFile(
+        resolve(process.cwd(), "public", "admin", "index.html"),
+        (error?: Error) => {
+          if (error) next(error);
+        },
+      );
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      ["/setup-superadmin", "/setup-superadmin/"].includes(path)
+    ) {
+      response.sendFile(
+        resolve(process.cwd(), "public", "setup-superadmin", "index.html"),
+        (error?: Error) => {
+          if (error) next(error);
+        },
+      );
+      return;
+    }
     if (
       request.method !== "GET" ||
+      path === "/" ||
       path === "/api" ||
       path.startsWith("/api/") ||
       path === "/admin" ||
       path.startsWith("/admin/") ||
       path === "/setup-superadmin" ||
       path.startsWith("/setup-superadmin/") ||
+      path === "/companies" ||
       path === "/health/metrics" ||
       path.startsWith("/share/") ||
       path.startsWith("/companies/") ||
       path.startsWith("/pages/") ||
       path.startsWith("/jobs/categories/") ||
       path.startsWith("/jobs/locations/") ||
+      path === "/faqs" ||
+      path === "/blog" ||
+      ["/about", "/contact", "/privacy", "/terms"].includes(path) ||
       path === "/health/live" ||
       path === "/health/ready" ||
       /\.[^/]+$/.test(path)
@@ -119,11 +158,26 @@ async function bootstrap(): Promise<void> {
   });
   app.setGlobalPrefix("api", {
     exclude: [
+      { path: "", method: RequestMethod.GET },
       { path: "share/jobs/:id", method: RequestMethod.GET },
+      { path: "companies", method: RequestMethod.GET },
       { path: "jobs/categories/:slug", method: RequestMethod.GET },
       { path: "jobs/locations/:slug", method: RequestMethod.GET },
+      { path: "companies/:slug", method: RequestMethod.GET },
+      { path: "companies/id/:id", method: RequestMethod.GET },
       { path: "pages/:slug", method: RequestMethod.GET },
+      { path: "faqs", method: RequestMethod.GET },
+      { path: "blog", method: RequestMethod.GET },
+      { path: "about", method: RequestMethod.GET },
+      { path: "contact", method: RequestMethod.GET },
+      { path: "privacy", method: RequestMethod.GET },
+      { path: "terms", method: RequestMethod.GET },
       { path: "sitemap.xml", method: RequestMethod.GET },
+      { path: "sitemap-static.xml", method: RequestMethod.GET },
+      { path: "sitemap-taxonomy.xml", method: RequestMethod.GET },
+      { path: "sitemap-jobs.xml", method: RequestMethod.GET },
+      { path: "sitemap-companies.xml", method: RequestMethod.GET },
+      { path: "sitemap-content.xml", method: RequestMethod.GET },
       { path: "robots.txt", method: RequestMethod.GET },
     ],
   });

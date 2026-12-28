@@ -19,6 +19,7 @@ import { CandidatePremiumOrder } from "./candidate-premium-order.entity";
 import { CandidateApplicationDocument } from "./candidate-application-document.entity";
 import { EmployerOrganization } from "../employers/organization.entity";
 import { CandidateQuickApplyPreference } from "./candidate-quick-apply-preference.entity";
+import { CandidateRecommendationFeedback } from "./candidate-recommendation-feedback.entity";
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { CandidateQuickApplyPreference } from "./candidate-quick-apply-preferenc
       CandidateApplication,
       CandidateApplicationDocument,
       CandidateQuickApplyPreference,
+      CandidateRecommendationFeedback,
       CandidateApplicationStatus,
       CandidateApplicationOffer,
       CandidateApplicationMessage,

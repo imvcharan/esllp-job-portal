@@ -3,6 +3,7 @@ import {
   CreateDateColumn,
   Entity,
   PrimaryGeneratedColumn,
+  UpdateDateColumn,
 } from "typeorm";
 
 @Entity({ name: "jobs" })
@@ -27,6 +28,13 @@ export class Job {
 
   @Column({ type: "jsonb", default: () => "'[]'::jsonb" })
   skills!: string[];
+
+  @Column({
+    name: "preferred_skills",
+    type: "jsonb",
+    default: () => "'[]'::jsonb",
+  })
+  preferredSkills!: string[];
 
   @Column({ name: "workplace_type", length: 20, default: "onsite" })
   workplaceType!: string;
@@ -67,6 +75,10 @@ export class Job {
     id: string;
     question: string;
     required: boolean;
+    type?: "text" | "yes_no" | "single_choice";
+    options?: string[];
+    eligibilityCheck?: boolean;
+    ineligibleAnswer?: string;
   }>;
 
   @Column({
@@ -100,6 +112,19 @@ export class Job {
   @Column({ name: "organization_id", type: "integer", nullable: true })
   organizationId!: number | null;
 
+  @Column({
+    name: "paid_posting_order_id",
+    type: "integer",
+    nullable: true,
+  })
+  paidPostingOrderId!: number | null;
+
   @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt!: Date;
+
+  @Column({ name: "published_at", type: "timestamptz", nullable: true })
+  publishedAt!: Date | null;
+
+  @UpdateDateColumn({ name: "updated_at", type: "timestamptz" })
+  updatedAt!: Date;
 }

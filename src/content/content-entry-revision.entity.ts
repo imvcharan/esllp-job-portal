@@ -5,7 +5,11 @@ import {
   Index,
   PrimaryGeneratedColumn,
 } from "typeorm";
-import { ContentType } from "./content-entry.entity";
+import {
+  BannerPlacement,
+  ContentReviewStatus,
+  ContentType,
+} from "./content-entry.entity";
 
 @Entity("content_entry_revisions")
 @Index("UQ_content_entry_revisions_version", ["contentEntryId", "version"], {
@@ -40,6 +44,15 @@ export class ContentEntryRevision {
   @Column({ type: "text" })
   body!: string;
 
+  @Column({ type: "varchar", length: 80, nullable: true })
+  category!: string | null;
+
+  @Column({ name: "author_name", type: "varchar", length: 120, nullable: true })
+  authorName!: string | null;
+
+  @Column({ type: "text", array: true, default: () => "ARRAY[]::text[]" })
+  tags!: string[];
+
   @Column({ name: "seo_title", type: "varchar", length: 200, nullable: true })
   seoTitle!: string | null;
 
@@ -50,6 +63,35 @@ export class ContentEntryRevision {
     nullable: true,
   })
   seoDescription!: string | null;
+
+  @Column({ name: "review_status", type: "varchar", length: 20 })
+  reviewStatus!: ContentReviewStatus;
+
+  @Column({ name: "reviewed_by_user_id", type: "integer", nullable: true })
+  reviewedByUserId!: number | null;
+
+  @Column({ name: "reviewed_at", type: "timestamp", nullable: true })
+  reviewedAt!: Date | null;
+
+  @Column({
+    name: "banner_placement",
+    type: "varchar",
+    length: 40,
+    nullable: true,
+  })
+  bannerPlacement!: BannerPlacement | null;
+
+  @Column({ name: "image_url", type: "varchar", length: 2048, nullable: true })
+  imageUrl!: string | null;
+
+  @Column({ name: "image_alt", type: "varchar", length: 300, nullable: true })
+  imageAlt!: string | null;
+
+  @Column({ name: "cta_label", type: "varchar", length: 100, nullable: true })
+  ctaLabel!: string | null;
+
+  @Column({ name: "cta_url", type: "varchar", length: 2048, nullable: true })
+  ctaUrl!: string | null;
 
   @Column({ name: "is_published", type: "boolean" })
   isPublished!: boolean;

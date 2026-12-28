@@ -1,0 +1,229 @@
+:root {
+  color-scheme: light;
+  --public-ink: #142b3a;
+  --public-muted: #5d7480;
+  --public-accent: #087f8c;
+  --public-paper: #f1f8fa;
+  --public-line: #dce9ed;
+  font-family: "DM Sans", "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--public-paper);
+  color: var(--public-ink);
+  font: 16px/1.6 "DM Sans", "Segoe UI", sans-serif;
+}
+
+a {
+  color: var(--public-accent);
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 3px solid #6f9bd6;
+  outline-offset: 3px;
+}
+
+.public-skip-link {
+  position: absolute;
+  z-index: 10;
+  top: 8px;
+  left: 8px;
+  transform: translateY(-150%);
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: white;
+  color: var(--public-ink);
+}
+
+.public-skip-link:focus {
+  transform: translateY(0);
+}
+
+.public-header {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  border-bottom: 1px solid var(--public-line);
+  background: rgb(241 248 250 / 94%);
+  backdrop-filter: blur(12px);
+}
+
+.public-nav,
+.public-footer-inner,
+.public-main {
+  width: min(1120px, calc(100% - 40px));
+  margin-inline: auto;
+}
+
+.public-nav {
+  min-height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.public-brand {
+  color: var(--public-ink);
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.07em;
+  text-decoration: none;
+}
+
+.public-nav-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 22px;
+}
+
+.public-main {
+  min-height: 65vh;
+  margin-block: 36px 64px;
+  padding: clamp(20px, 5vw, 42px);
+  border: 1px solid var(--public-line);
+  border-radius: 18px;
+  background: white;
+  box-shadow: 0 16px 48px rgb(18 57 74 / 7%);
+}
+
+.public-main h1 {
+  margin-top: 0;
+  font-size: clamp(2rem, 5vw, 3rem);
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+}
+
+.public-muted {
+  color: var(--public-muted);
+}
+
+.public-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 16px;
+  margin-block: 24px;
+}
+
+.public-card {
+  display: block;
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--public-line);
+  border-radius: 12px;
+  background: white;
+  color: var(--public-ink);
+  text-decoration: none;
+}
+
+.public-card:hover {
+  border-color: #a7cdd0;
+  box-shadow: 0 10px 24px rgb(18 57 74 / 8%);
+}
+
+.public-card h2 {
+  margin: 0 0 6px;
+  font-size: 1.15rem;
+  line-height: 1.35;
+}
+
+.public-company-mark {
+  display: inline-grid;
+  width: 42px;
+  height: 42px;
+  margin-bottom: 12px;
+  place-items: center;
+  border-radius: 12px;
+  background: #e5f3f4;
+  color: var(--public-accent);
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.public-badge {
+  display: inline-block;
+  margin-block: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #e5f3f4;
+  color: #06636e;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.public-job {
+  padding: 18px 0;
+  border-top: 1px solid var(--public-line);
+}
+
+.public-job h2 {
+  margin: 0 0 5px;
+  font-size: 1.2rem;
+}
+
+.public-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  margin-top: 26px;
+}
+
+.public-footer {
+  padding-block: 24px;
+  border-top: 1px solid var(--public-line);
+  color: var(--public-muted);
+}
+
+.public-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+@media (max-width: 560px) {
+  .public-nav,
+  .public-footer-inner,
+  .public-main {
+    width: min(100% - 28px, 1120px);
+  }
+
+  .public-nav {
+    align-items: flex-start;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    padding-block: 10px;
+  }
+
+  .public-nav-links {
+    gap: 8px 16px;
+    font-size: 0.9rem;
+  }
+
+  .public-main {
+    margin-block: 18px 36px;
+    padding: 20px 16px;
+    border-radius: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

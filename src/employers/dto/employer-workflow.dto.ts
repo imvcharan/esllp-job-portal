@@ -1,5 +1,7 @@
 import { Transform, Type } from "class-transformer";
 import {
+  ArrayMaxSize,
+  IsArray,
   IsEmail,
   IsIn,
   IsInt,
@@ -42,7 +44,7 @@ export class EmployerApplicantsQueryDto {
 
   @IsOptional()
   @IsString()
-  @Matches(/^(all|unassigned|[1-9]\d*)$/)
+  @Matches(/^(all|mine|unassigned|[1-9]\d*)$/)
   assignee?: string;
 
   @IsOptional()
@@ -131,6 +133,26 @@ export class CreateEmployerInterviewDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(80)
+  roundName?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  roundNumber?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  participantUserIds?: number[];
+
+  @IsOptional()
+  @IsString()
   @MaxLength(500)
   location?: string;
 
@@ -161,6 +183,26 @@ export class UpdateEmployerInterviewDto {
   @IsInt()
   @Min(1)
   interviewerUserId?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  roundName?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  roundNumber?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  participantUserIds?: number[];
 
   @IsOptional()
   @IsString()

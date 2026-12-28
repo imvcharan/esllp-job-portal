@@ -79,6 +79,7 @@ interface TemplateRow {
   subject: string;
   body: string;
   customized: boolean;
+  version: number;
   updatedAt: Date | null;
 }
 
@@ -92,7 +93,7 @@ export class NotificationTemplatesService {
   async list() {
     const rows = (await this.dataSource.query(
       `SELECT template_key AS "key", subject, body, customized,
-              updated_at AS "updatedAt"
+              version, updated_at AS "updatedAt"
        FROM notification_email_templates
        ORDER BY template_key`,
     )) as TemplateRow[];
@@ -112,6 +113,85 @@ export class NotificationTemplatesService {
         placeholders: definition.placeholders,
       };
     });
+  }
+
+  async preview(
+    key: string,
+    values: Record<string, string> = {},
+    subjectOverride?: string,
+    bodyOverride?: string,
+  ) {
+    const templateKey = this.requireTemplate(key);
+    const definition = templates[templateKey];
+    const allowedPlaceholders: readonly string[] = definition.placeholders;
+    for (const [name, value] of Object.entries(values)) {
+      if (!allowedPlaceholders.includes(name) || typeof value !== "string") {
+        throw new BadRequestException(`Unsupported preview value: ${name}.`);
+      }
+      if (value.length > 1000) {
+        throw new BadRequestException("Preview values must be 1000 characters or fewer.");
+      }
+    }
+    const rows = (await this.dataSource.query(
+      `SELECT subject, body FROM notification_email_templates WHERE template_key = $1`,
+      [templateKey],
+    )) as Array<{ subject: string; body: string }>;
+    const row = rows[0];
+    if (!row) throw new NotFoundException("Email template not found.");
+    const subject = subjectOverride ?? row.subject;
+    const body = bodyOverride ?? row.body;
+    if (!subject.trim() || subject.length > 300 || !body.trim() || body.length > 10000) {
+      throw new BadRequestException("Preview subject and body must be non-empty and within their length limits.");
+    }
+    const content = `${subject}\n${body}`;
+    const foundTokens = content.match(/\{\{([^{}]+)\}\}/g) ?? [];
+    for (const token of foundTokens) {
+      if (!allowedPlaceholders.includes(token.slice(2, -2))) {
+        throw new BadRequestException(`Unsupported placeholder ${token} for this email template.`);
+      }
+    }
+    if (/\{\{|\}\}/.test(content.replace(/\{\{[^{}]+\}\}/g, ""))) {
+      throw new BadRequestException("Email template contains a malformed placeholder.");
+    }
+    const present = new Set(foundTokens);
+    const missingPlaceholders = definition.placeholders.filter(
+      (placeholder) => !present.has(`{{${placeholder}}}`),
+    );
+    const missingValues = definition.placeholders.filter(
+      (placeholder) => present.has(`{{${placeholder}}}`) && !values[placeholder],
+    );
+    const interpolate = (input: string, subject = false) =>
+      input.replace(
+        /\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g,
+        (token, placeholder: string) => {
+          const value = values[placeholder];
+          return value === undefined
+            ? token
+            : subject
+              ? value.replace(/[\r\n]+/g, " ")
+              : value;
+        },
+      );
+    return {
+      subject: interpolate(subject, true),
+      body: interpolate(body),
+      missingPlaceholders,
+      missingValues,
+    };
+  }
+
+  async history(key: string) {
+    const templateKey = this.requireTemplate(key);
+    return this.dataSource.query(
+      `SELECT version, subject, body, customized, reason,
+              created_by_user_id AS "createdByUserId",
+              created_at AS "createdAt"
+       FROM notification_email_template_revisions
+       WHERE template_key = $1
+       ORDER BY version DESC
+       LIMIT 100`,
+      [templateKey],
+    );
   }
 
   async render(
@@ -155,23 +235,43 @@ export class NotificationTemplatesService {
     const templateKey = this.requireTemplate(key);
     this.validateContent(templateKey, subject, body);
     return this.dataSource.transaction(async (manager) => {
+      const current = (await manager.query(
+        `SELECT version FROM notification_email_templates
+         WHERE template_key = $1 FOR UPDATE`,
+        [templateKey],
+      )) as Array<{ version: number }>;
+      if (!current[0]) throw new NotFoundException("Email template not found.");
       const rows = (await manager.query(
         `UPDATE notification_email_templates
          SET subject = $2, body = $3, customized = true,
-             updated_at = now(), updated_by_user_id = $4
+             version = version + 1, updated_at = now(), updated_by_user_id = $4
          WHERE template_key = $1
          RETURNING template_key AS "key", subject, body, customized,
-                   updated_at AS "updatedAt"`,
+                   version, updated_at AS "updatedAt"`,
         [templateKey, subject.trim(), body.trim(), actor.id],
       )) as TemplateRow[];
       if (!rows[0]) throw new NotFoundException("Email template not found.");
+      await manager.query(
+        `INSERT INTO notification_email_template_revisions
+          (template_key, version, subject, body, customized, reason, created_by_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          templateKey,
+          rows[0].version,
+          rows[0].subject,
+          rows[0].body,
+          rows[0].customized,
+          reason.trim(),
+          actor.id,
+        ],
+      );
       await this.auditService.record(
         {
           actorUserId: actor.id,
           action: "notification_template.updated",
           targetType: "notification_email_template",
           targetId: templateKey,
-          details: { reason: reason.trim() },
+          details: { reason: reason.trim(), version: rows[0].version },
         },
         manager,
       );
@@ -186,20 +286,34 @@ export class NotificationTemplatesService {
       const rows = (await manager.query(
         `UPDATE notification_email_templates
          SET subject = $2, body = $3, customized = false,
-             updated_at = now(), updated_by_user_id = $4
+             version = version + 1, updated_at = now(), updated_by_user_id = $4
          WHERE template_key = $1
          RETURNING template_key AS "key", subject, body, customized,
-                   updated_at AS "updatedAt"`,
+                   version, updated_at AS "updatedAt"`,
         [templateKey, definition.subject, definition.body, actor.id],
       )) as TemplateRow[];
       if (!rows[0]) throw new NotFoundException("Email template not found.");
+      await manager.query(
+        `INSERT INTO notification_email_template_revisions
+          (template_key, version, subject, body, customized, reason, created_by_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          templateKey,
+          rows[0].version,
+          rows[0].subject,
+          rows[0].body,
+          rows[0].customized,
+          reason.trim(),
+          actor.id,
+        ],
+      );
       await this.auditService.record(
         {
           actorUserId: actor.id,
           action: "notification_template.reset",
           targetType: "notification_email_template",
           targetId: templateKey,
-          details: { reason: reason.trim() },
+          details: { reason: reason.trim(), version: rows[0].version },
         },
         manager,
       );
@@ -233,6 +347,17 @@ export class NotificationTemplatesService {
         throw new BadRequestException(
           `Unsupported placeholder {{${match[1]}}} for this email template.`,
         );
+    }
+    const found = new Set(
+      `${subject}\n${body}`.match(/\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g) ?? [],
+    );
+    const missing = templates[key].placeholders.filter(
+      (placeholder) => !found.has(`{{${placeholder}}}`),
+    );
+    if (missing.length) {
+      throw new BadRequestException(
+        `Missing required placeholders: ${missing.map((value) => `{{${value}}}`).join(", ")}.`,
+      );
     }
     if (/\{\{|\}\}/.test(`${subject}\n${body}`.replace(/\{\{[^{}]+\}\}/g, "")))
       throw new BadRequestException("Email template contains a malformed placeholder.");

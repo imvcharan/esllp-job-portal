@@ -52,6 +52,8 @@ import { CreateEmployerSavedSearchDto } from "./dto/employer-saved-search.dto";
 import { UpdateEmployerSavedSearchDto } from "./dto/update-employer-saved-search.dto";
 import { EmployerApplicationScorecardDto } from "./dto/employer-application-scorecard.dto";
 import { UpdateEmployerBillingProfileDto } from "./dto/update-employer-billing-profile.dto";
+import { EmployerCandidateMatchReviewDto } from "./dto/employer-candidate-match-review.dto";
+import { LocalJobAssistanceDto } from "./dto/local-job-assistance.dto";
 import { CreateCandidateApplicationMessageDto } from "../users/dto/create-candidate-application-message.dto";
 import { ResolveCandidateWithdrawalDto } from "../users/dto/resolve-candidate-withdrawal.dto";
 import {
@@ -164,6 +166,20 @@ export class EmployersController {
     );
   }
 
+  @Post("jobs/assistance")
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  localJobAssistance(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: LocalJobAssistanceDto,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.localJobAssistance(
+      user,
+      dto,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
   @Post("jobs/bulk")
   bulkCreateJobs(
     @CurrentUser() user: AuthenticatedUser,
@@ -214,6 +230,42 @@ export class EmployersController {
     return this.employersService.publishJob(
       user,
       jobId,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Get("jobs/:jobId/candidate-matches")
+  @Header("Cache-Control", "private, no-store")
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  candidatesForJob(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("jobId", ParseIntPipe) jobId: number,
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.matchCandidatesToJob(
+      user,
+      jobId,
+      page,
+      limit,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Post("jobs/:jobId/candidate-match-reviews")
+  @Header("Cache-Control", "private, no-store")
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  saveCandidateMatchReview(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("jobId", ParseIntPipe) jobId: number,
+    @Body() dto: EmployerCandidateMatchReviewDto,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.saveCandidateMatchReview(
+      user,
+      jobId,
+      dto,
       optionalOrganizationId(organizationId),
     );
   }

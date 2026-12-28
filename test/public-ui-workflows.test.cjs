@@ -3,10 +3,40 @@ const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
 const ts = require("typescript");
 
+const publicAssets = () =>
+  [
+    readFileSync("public/index.html", "utf8"),
+    readFileSync("public/index.css", "utf8"),
+    readFileSync("public/app.js", "utf8"),
+  ].join("\n");
+
+test("intelligent career assistance stays reviewable and avoids exposing opaque scores", () => {
+  const applicationScript = readFileSync("public/app.js", "utf8");
+  assert.ok(applicationScript, "main application script exists");
+
+  const source = ts.createSourceFile(
+    "public/index.html.script.js",
+    applicationScript,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
+  assert.deepEqual(source.parseDiagnostics, []);
+  assert.match(applicationScript, /no resume text is sent to an external AI service/i);
+  assert.match(applicationScript, /data-recommendation-helpful/);
+  assert.match(applicationScript, /Hidden from recommendations/);
+  assert.match(applicationScript, /data-restore-recommendation/);
+  assert.match(applicationScript, /candidate-matches\?page=\$\{page\}&limit=\$\{matchPageSize\}/);
+  assert.match(applicationScript, /data-match-page/);
+  assert.match(applicationScript, /assistanceInputSignature/);
+  assert.match(applicationScript, /Evidence to verify/);
+  assert.match(applicationScript, /aria-pressed/);
+  assert.match(applicationScript, /Review description &amp; draft interview questions/);
+  assert.doesNotMatch(applicationScript, /\$\{score\} match points/);
+});
+
 test("employer candidate discovery loader is available to page-level routes", () => {
-  const html = readFileSync("public/index.html", "utf8");
-  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
-  const applicationScript = scripts.at(-1)?.[1];
+  const applicationScript = readFileSync("public/app.js", "utf8");
   assert.ok(applicationScript, "main application script exists");
 
   const source = ts.createSourceFile(
@@ -37,9 +67,7 @@ test("employer candidate discovery loader is available to page-level routes", ()
 });
 
 test("email verification uses route parameters in its submit handler", () => {
-  const html = readFileSync("public/index.html", "utf8");
-  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
-  const applicationScript = scripts.at(-1)?.[1];
+  const applicationScript = readFileSync("public/app.js", "utf8");
   assert.ok(applicationScript, "main application script exists");
 
   const handlerStart = applicationScript.indexOf(
@@ -68,6 +96,8 @@ test("admin background jobs view exposes queue status and audited retry actions"
   assert.match(html, /\/api\/admin\/background-jobs/);
   assert.match(html, /\/api\/admin\/email-outbox\/\$\{encodeURIComponent/);
   assert.match(html, /\/indexing\/\$\{encodeURIComponent/);
+  assert.match(html, /private-files\/scans\/retry/);
+  assert.match(html, /data-retry-failed-file-scans/);
   assert.match(html, /Indexing records needing attention/);
   assert.match(html, /Failed email deliveries/);
   assert.match(html, /background-file-scanner-status/);
@@ -75,7 +105,7 @@ test("admin background jobs view exposes queue status and audited retry actions"
 });
 
 test("private resume and application file links are created on demand", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /data-open-private-file/);
   assert.match(html, /data-delete-resume-history/);
@@ -85,7 +115,7 @@ test("private resume and application file links are created on demand", () => {
 });
 
 test("verification resend actions reuse the account email and offer recovery", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /#email-otp\?email=\$\{encodeURIComponent\(email\)\}/);
   assert.match(html, /name="email" type="email" autocomplete="email"/);
@@ -105,7 +135,7 @@ test("verification resend actions reuse the account email and offer recovery", (
 });
 
 test("registration offers optional mobile verification after email verification", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /Step 1 of 2: Verify your email/);
   assert.match(html, /First confirm that you own this email address/);
@@ -127,7 +157,7 @@ test("registration offers optional mobile verification after email verification"
 });
 
 test("application review reflects the candidate contact-sharing preference", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(
     html,
@@ -144,7 +174,7 @@ test("application review reflects the candidate contact-sharing preference", () 
 });
 
 test("skill filtering is included in public searches and saved-search links", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
   assert.match(html, /id="filter-skill"/);
   assert.match(html, /\["skill", "#filter-skill", ""\]/);
   assert.match(html, /skill: readFilter\("#filter-skill", ""\)/);
@@ -152,10 +182,125 @@ test("skill filtering is included in public searches and saved-search links", ()
   assert.match(html, /replaceRoute\(state\.searchHash\)/);
 });
 
+test("saved-search replay preserves category and industry filters", () => {
+  const html = publicAssets();
+  const start = html.indexOf("function savedSearchHash");
+  const end = html.indexOf("function employmentLabel", start);
+  const savedSearchHash = html.slice(start, end);
+
+  assert.match(savedSearchHash, /category: filters\.category/);
+  assert.match(savedSearchHash, /industry: filters\.industry/);
+});
+
+test("candidate advanced search carries the current role and location", () => {
+  const html = publicAssets();
+
+  assert.match(html, /id="workspace-advanced-search-link"/);
+  assert.match(html, /params\.set\(key, value\)/);
+  assert.match(html, /advancedSearchLink\.href = `#search/);
+});
+
+test("candidate premium invoices bind independently of purchase products", () => {
+  const html = publicAssets();
+  const start = html.indexOf("async function loadCandidatePremiumPanel");
+  const end = html.indexOf("async function startCandidatePremiumCheckout", start);
+  const loader = html.slice(start, end);
+  const productLoop = loader.indexOf('panel.querySelectorAll("[data-premium-buy]")');
+  const invoiceLoop = loader.indexOf(
+    'panel.querySelectorAll("[data-view-premium-invoice]")',
+  );
+
+  assert.notEqual(productLoop, -1);
+  assert.ok(invoiceLoop > productLoop);
+  assert.match(loader, /profileVisibility !== "recruiters"/);
+  assert.match(loader, /data-premium-buy[\s\S]*summary\.profileVisibility === "recruiters"/);
+});
+
+test("candidate reschedule requests use an accessible structured form", () => {
+  const html = publicAssets();
+
+  assert.match(html, /name="date" type="date" required/);
+  assert.match(html, /name="time" type="time" required/);
+  assert.match(html, /name="timeZone" type="text" maxlength="64" required/);
+  assert.match(html, /data-cancel-interview-reschedule/);
+  assert.match(html, /Suggested availability:/);
+  assert.doesNotMatch(html, /window\.prompt\(\s*"What dates and times work for you/);
+});
+
+test("candidate workflow pages expose paginated conversations, unread actions, and retry states", () => {
+  const html = publicAssets();
+  assert.match(html, /data-load-candidate-application-messages/);
+  assert.match(html, /limit: "20"/);
+  assert.match(html, /data-candidate-mark-all-read/);
+  assert.match(html, /notifications\/read-all/);
+  assert.match(html, /data-retry-candidate-notifications/);
+  assert.match(html, /data-retry-candidate-interviews/);
+  assert.match(html, /data-candidate-interviews-page/);
+  assert.match(html, /Round \$\{escapeHtml\(interview\.roundNumber \|\| 1\)/);
+  assert.match(html, /result\.items\.some\(\s*\(interview\)/);
+  assert.match(html, /form\.querySelector\('\[name="idempotencyKey"\]'\)\.value =[\s\S]*?button\.disabled = false/);
+});
+
+test("candidate account deletion requests expose cancellation and scheduled dates", () => {
+  const html = publicAssets();
+  const admin = readFileSync("public/admin/index.html", "utf8");
+
+  assert.match(html, /data-cancel-deletion-request/);
+  assert.match(html, /deletionRequest\.scheduledFor/);
+  assert.match(html, /deletion-request\/cancel/);
+  assert.match(html, /data-account-export-status/);
+  assert.match(html, /1,000 records per section and 32 MB/);
+  assert.match(admin, /data-next-status="approved">Approve and schedule/);
+  assert.match(html, /if approved, scheduled after the retention period/i);
+});
+
+test("candidate privacy controls explain each sharing scope and existing applications", () => {
+  const script = readFileSync("public/app.js", "utf8");
+
+  assert.match(script, /profile visibility controls recruiter discovery/);
+  assert.match(script, /resume access controls recruiter resume unlocks/);
+  assert.match(script, /does not retract information already included in submitted applications/);
+  assert.match(script, /choose each application separately/);
+});
+
+test("public job details preserve the application return path and recover from session failures", () => {
+  const applicationScript = readFileSync("public/app.js", "utf8");
+  const start = applicationScript.indexOf("async function showJobDetail");
+  const end = applicationScript.indexOf("async function submitUserReport", start);
+  const jobDetail = applicationScript.slice(start, end);
+
+  assert.notEqual(start, -1);
+  assert.match(jobDetail, /try\s*\{\s*await sessionReady/);
+  assert.doesNotMatch(jobDetail, /event\.target/);
+  assert.match(
+    applicationScript,
+    /data-return-job-application[\s\S]*?sessionStorage\.setItem\(\s*"esllp-pending-application-job"/,
+  );
+  assert.match(applicationScript, /sessionStorage\.removeItem\("esllp-pending-application-job"\)/);
+  assert.match(applicationScript, /#dashboard\/job\/\$\{encodeURIComponent\(returnToJob\)\}/);
+});
+
+test("mobile search filters have a working accessible toggle and separate location suggestions", () => {
+  const html = publicAssets();
+
+  assert.match(html, /id="filter-panel-toggle"[\s\S]*?aria-expanded="false"/);
+  assert.match(
+    html,
+    /querySelector\("#filter-panel-toggle"\)[\s\S]*?addEventListener\("click"/,
+  );
+  assert.match(html, /setFilterPanelExpanded\(false\)/);
+  assert.match(html, /id="job-location-suggestions"/);
+  assert.match(html, /id="profile-location-suggestions"/);
+  assert.match(html, /list="profile-location-suggestions"/);
+  assert.match(
+    html,
+    /querySelector\("#profile-location-suggestions"\)[\s\S]*?options\.locations/,
+  );
+});
+
 test("public SPA routes use clean paths and restore navigation with browser history", () => {
-  const html = readFileSync("public/index.html", "utf8");
-  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
-  const applicationScript = scripts.at(-1)?.[1];
+  const html = publicAssets();
+  const applicationScript = readFileSync("public/app.js", "utf8");
   assert.ok(applicationScript, "main application script exists");
   const source = ts.createSourceFile(
     "public/index.html.script.js",
@@ -166,32 +311,81 @@ test("public SPA routes use clean paths and restore navigation with browser hist
   );
 
   assert.equal(source.parseDiagnostics.length, 0, "application script parses");
-  assert.match(html, /home: "\/"/);
-  assert.match(html, /"how-it-works-page": "\/how-it-works"/);
-  assert.match(html, /"employer-solutions": "\/for-employers"/);
-  assert.match(html, /window\.addEventListener\("popstate"/);
-  assert.doesNotMatch(html, /window\.addEventListener\("hashchange"/);
+});
+
+test("homepage assets are cacheable and discovery has active data and retry paths", () => {
+  const html = publicAssets();
+  const css = readFileSync("public/index.css", "utf8");
+  const script = readFileSync("public/app.js", "utf8");
+
+  assert.match(html, /href="\/index\.css"/);
+  assert.match(html, /src="\/app\.js" defer/);
+  assert.match(html, /href="\/companies"/);
+  assert.match(html, /id="homepage-employer-grid"/);
+  assert.match(script, /fetch\("\/api\/jobs\/discovery-options"/);
+  assert.match(script, /fetch\("\/api\/public-companies\?limit=6"/);
+  assert.match(script, /function showRetryStatus/);
+  assert.match(script, /aria-label="\$\{isSaved \? "Remove saved" : "Save"\}/);
+  assert.equal((css.match(/:root\s*\{/g) || []).length, 1);
+  assert.match(css, /@media \(max-width: 700px\)/);
+});
+
+test("public discovery links and routes preserve SEO and interaction behavior", () => {
+  const html = publicAssets();
+  const script = readFileSync("public/app.js", "utf8");
+
+  assert.match(html, /href="#search\?workplaceType=remote">Remote<\/a>/);
+  assert.doesNotMatch(html, /data-search="Remote"/);
+  assert.match(html, /<option value="mid">3–4 years<\/option>/);
+  assert.match(script, /retry-featured-jobs/);
+  assert.match(script, /event\.key === "Escape"/);
+  assert.match(script, /closeMobileNav\(true\)/);
+  assert.match(script, /canonical\.rel = "canonical"/);
+  assert.match(script, /og:url/);
+  assert.match(script, /\/share\/jobs\/\$\{encodeURIComponent\(job\.id\)\}/);
+  assert.match(script, /href="\/pages\/\$\{encodeURIComponent\(entry\.slug\)\}"/);
+  assert.match(script, /currentSearchFilterValue/);
+  assert.match(script, /a\.result-open\[href\^="\/share\/jobs\/"\]/);
+  assert.match(html, /href="\/faqs"/);
+  assert.match(html, /href="\/blog"/);
+  assert.match(script, /home: "\/"/);
+  assert.match(script, /"how-it-works-page": "\/how-it-works"/);
+  assert.match(script, /"employer-solutions": "\/for-employers"/);
+  assert.match(script, /window\.addEventListener\("popstate"/);
+  assert.doesNotMatch(script, /window\.addEventListener\("hashchange"/);
+  assert.match(script, /entry\.redirectSlug/);
+  assert.match(script, /latest page content could not be loaded/);
+  assert.match(script, /retry\.textContent = "Retry"/);
 });
 
 test("company profile requests bypass the public SPA fallback", () => {
   const source = readFileSync("src/main.ts", "utf8");
+  assert.match(source, /path === "\/"/);
+  assert.match(source, /path === "\/companies"/);
   assert.match(source, /path\.startsWith\("\/companies\/"\)/);
+  assert.match(source, /path: "", method: RequestMethod.GET/);
+  assert.match(source, /path: "companies\/:slug"/);
+  assert.match(source, /path: "companies\/id\/:id"/);
+  assert.match(source, /path === "\/faqs"/);
+  assert.match(source, /path === "\/blog"/);
 });
 
 test("employer account CTA stays visible across desktop, tablet, and mobile layouts", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
+  const css = readFileSync("public/index.css", "utf8");
 
   assert.match(
     html,
     /class="employer-signup-link" href="#sign-up\?role=employer"/,
   );
-  assert.match(html, /\.employer-signup-link\s*\{[^}]*color:\s*#fff/);
-  assert.match(html, /@media \(min-width: 701px\) and \(max-width: 900px\)/);
-  assert.match(html, /\.employer-entry-actions\s*\{[^}]*max-width:\s*340px/);
+  assert.match(css, /\.employer-signup-link\s*\{[^}]*color:\s*#fff/);
+  assert.match(css, /@media \(min-width: 701px\) and \(max-width: 900px\)/);
+  assert.match(css, /\.employer-entry-actions\s*\{[^}]*max-width:\s*340px/);
 });
 
 test("login uses one clear divider and aligned alternate sign-in buttons", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
+  const css = readFileSync("public/index.css", "utf8");
 
   assert.match(html, /data-google-signin-option hidden/);
   assert.match(
@@ -204,30 +398,31 @@ test("login uses one clear divider and aligned alternate sign-in buttons", () =>
   );
   assert.match(html, /Other ways to sign in/);
   assert.doesNotMatch(html, /Or continue with Google|Or use a one-time code/);
-  assert.match(html, /\.auth-tabs a\s*\{[^}]*background:\s*#e2eee8/);
+  assert.match(css, /\.auth-tabs a\s*\{[^}]*background:\s*#e2eee8/);
   assert.match(
-    html,
+    css,
     /\.auth-tabs a\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--green\)/,
   );
   assert.match(html, /theme: "filled_blue"/);
   assert.match(html, /shape: "pill"/);
-  assert.match(html, /\.auth-divider\s*\{[^}]*font-size:\s*12px/);
+  assert.match(css, /\.auth-divider\s*\{[^}]*font-size:\s*12px/);
   assert.match(
-    html,
+    css,
     /\.auth-google-option #google-sign-in\s*\{[^}]*max-width:\s*320px/,
   );
-  assert.match(html, /\.auth-email-code\s*\{[^}]*max-width:\s*320px/);
+  assert.match(css, /\.auth-email-code\s*\{[^}]*max-width:\s*320px/);
   assert.doesNotMatch(
     html,
     /Google sign-in is unavailable until configured by the service/,
   );
-  assert.match(html, /\.auth-alternatives\s*\{/);
+  assert.match(css, /\.auth-alternatives\s*\{/);
 });
 
 test("auth layout top-aligns content and resets scroll without animation", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
+  const css = readFileSync("public/index.css", "utf8");
 
-  assert.match(html, /\.auth-layout\s*\{[^}]*align-items:\s*start/);
+  assert.match(css, /\.auth-layout\s*\{[^}]*align-items:\s*start/);
   assert.match(
     html,
     /renderAuth\(\);\s+window\.scrollTo\(\{\s*top:\s*0,\s*behavior:\s*"instant"\s*\}\);/,
@@ -235,7 +430,7 @@ test("auth layout top-aligns content and resets scroll without animation", () =>
 });
 
 test("superadmin MFA code field appears before the verify button", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(
     html,
@@ -254,7 +449,7 @@ test("superadmin MFA code field appears before the verify button", () => {
 });
 
 test("announcement banner skips the API request in file previews", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(
     html,
@@ -264,7 +459,7 @@ test("announcement banner skips the API request in file previews", () => {
 });
 
 test("the public contact route is linked and provides a support destination", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
   assert.match(html, /href="#contact">Contact<\/a>/);
   assert.match(html, /contact: \{\s+title: "Contact esllp"/);
   assert.match(html, /Email hello@esllp\.in/);
@@ -272,12 +467,14 @@ test("the public contact route is linked and provides a support destination", ()
 });
 
 test("quick apply requires saved per-job consent and keeps standard review available", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /Save these choices for quick apply/);
   assert.match(html, /Quick apply using saved choices/);
   assert.match(html, /\/quick-apply-preference/);
   assert.match(html, /\/quick-apply`/);
+  assert.match(html, /resumeScanStatus === "clean"/);
+  assert.match(html, /Quick apply is paused because the saved resume is unavailable/);
   assert.match(
     html,
     /Your sharing choices changed\. Save them before using quick apply/,
@@ -286,7 +483,7 @@ test("quick apply requires saved per-job consent and keeps standard review avail
 });
 
 test("WhatsApp interview reminders require a verified phone and candidate opt-in", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
 
   assert.match(html, /name="whatsappInterviewReminders"/);
   assert.match(
@@ -318,6 +515,24 @@ test("admin messaging settings expose independent SMS and WhatsApp controls", ()
   assert.match(html, /name="whatsappFrom"/);
   assert.match(html, /name="whatsappTemplateSid"/);
   assert.match(html, /configuration\.whatsappReady/);
+});
+
+test("admin sign-in is inline and handles CAPTCHA, MFA, and non-admin accounts", () => {
+  const html = readFileSync("public/admin/index.html", "utf8");
+  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+  const script = scripts.at(-1)?.[1];
+
+  assert.ok(script, "admin application script exists");
+  assert.match(html, /<form id="admin-login-form"/);
+  assert.match(html, /id="admin-login-email"[^>]*type="email"/);
+  assert.match(html, /id="admin-login-password"[^>]*type="password"/);
+  assert.match(html, /id="admin-recaptcha-container"/);
+  assert.doesNotMatch(html, /Continue to secure sign in/);
+  assert.match(script, /authRequest\("\/api\/auth\/login"/);
+  assert.match(script, /if \(result\.mfaRequired\)/);
+  assert.match(script, /showAdminMfaEnrollment\(result\.setupToken\)/);
+  assert.match(script, /This account does not have admin access/);
+  assert.match(script, /authRequest\("\/api\/auth\/logout"/);
 });
 
 test("admin SMS settings use clear field labels, switch cards, and responsive layout", () => {
@@ -469,6 +684,39 @@ test("admin content save and list refresh report distinct outcomes", () => {
   );
 });
 
+test("CMS preview stays text-safe and publication requires an independent review", () => {
+  const html = readFileSync("public/admin/index.html", "utf8");
+  assert.match(html, /data-content-preview/);
+  assert.match(
+    html,
+    /preview\.querySelector\("\[data-preview-body\]"\)\.textContent =\s*form\.elements\.body\.value/,
+  );
+  assert.match(html, /data-submit-review/);
+  assert.match(html, /data-publish-approved/);
+  assert.match(html, /\/submit-for-review/);
+  assert.match(html, /\/review/);
+  assert.match(html, /Global SEO defaults/);
+  assert.match(html, /content-banner-placement/);
+});
+
+test("email-template preview uses text nodes and exposes version history without a send action", () => {
+  const html = readFileSync("public/admin/index.html", "utf8");
+  assert.match(html, /notification-templates\/\$\{encodeURIComponent\(template\.key\)\}\/preview/);
+  assert.match(html, /previewBody\.textContent = preview\.body/);
+  assert.match(html, /missingPlaceholders/);
+  assert.match(html, /notification-templates\/\$\{encodeURIComponent\(template\.key\)\}\/versions/);
+  assert.doesNotMatch(html, /sendPreviewEmail|send-template-preview/);
+});
+
+test("authenticated contact page creates and follows private support cases", () => {
+  const html = publicAssets();
+  assert.match(html, /canSubmitSupportCases = \["candidate", "employer"\]/);
+  assert.match(html, /authenticatedFetch\("\/api\/support\/cases"/);
+  assert.match(html, /authenticatedFetch\(`\/api\/support\/cases\/\$\{caseId\}`\)/);
+  assert.match(html, /Support cases could not be loaded:/);
+  assert.match(html, /Never include your password, verification link, or payment card details/);
+});
+
 test("admin dashboard and reports retain inline retry controls after load failures", () => {
   const html = readFileSync("public/admin/index.html", "utf8");
   assert.match(html, /id="overview-load-error" role="alert" hidden/);
@@ -506,16 +754,11 @@ test("job modal close paths restore focus to the opener", () => {
 });
 
 test("candidate dashboard and reports failures include persistent retry actions", () => {
-  const html = readFileSync("public/index.html", "utf8");
-  assert.match(
-    html,
-    /stats\.querySelectorAll\("\.workspace-stat-value"\)[\s\S]*?Unavailable/,
-  );
-  assert.match(html, /retry\.textContent = "Retry dashboard"/);
-  assert.match(
-    html,
-    /retry\.addEventListener\("click", \(\) => void loadWorkspaceOverview\(\)\)/,
-  );
+  const html = publicAssets();
+  assert.match(html, /await Promise\.all\(loaders\.map\(\(item\) => loadStat\(item\)\)\)/);
+  assert.match(html, /value\.textContent = "Unavailable"/);
+  assert.match(html, /retry\.setAttribute\("aria-label", `Retry \$\{item\.label\}`\)/);
+  assert.match(html, /retry\.addEventListener\("click", \(\) => void loadStat\(item\)\)/);
   assert.match(html, /data-retry-workspace-reports/);
   assert.match(
     html,
@@ -524,7 +767,7 @@ test("candidate dashboard and reports failures include persistent retry actions"
 });
 
 test("successful reports require an explicit new-report action before another submission", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
   assert.match(html, /if \(form\.dataset\.reportSubmitted === "true"\) return/);
   assert.match(
     html,
@@ -540,7 +783,7 @@ test("successful reports require an explicit new-report action before another su
 });
 
 test("failed job searches can retry the same query and filters", () => {
-  const html = readFileSync("public/index.html", "utf8");
+  const html = publicAssets();
   assert.match(html, /id="empty-retry">Retry this search/);
   assert.match(
     html,
@@ -552,4 +795,51 @@ test("failed job searches can retry the same query and filters", () => {
   assert.doesNotMatch(html, /Preview only: no published jobs/);
   assert.doesNotMatch(html, /Senior Product Designer<\/h3>/);
   assert.doesNotMatch(html, /data-keywords="product design/);
+});
+
+test("application timelines show stage transitions and the recorded actor", () => {
+  const html = publicAssets();
+
+  assert.match(html, /item\.fromStatus \? `\$\{escapeHtml\(applicationStatusLabel\(item\.fromStatus\)\)\} → `/);
+  assert.match(html, /item\.changedByName \? `<small>Recorded by \$\{escapeHtml\(item\.changedByName\)\}<\/small>`/);
+});
+
+test("hiring reports display and export source-level conversion metrics", () => {
+  const html = publicAssets();
+
+  assert.match(html, /Applicant source performance/);
+  assert.match(html, /report\.sourcePerformance\.map/);
+  assert.match(html, /"Interview rate \(%\)"/);
+  assert.match(html, /"Average days to hire"/);
+});
+
+test("approved jobs held for paid posting explain the hold and link to billing", () => {
+  const html = publicAssets();
+
+  assert.match(html, /requiresPostingPurchase/);
+  assert.match(html, /approved · billing required/);
+  assert.match(html, /href="#dashboard\/billing">Go to billing/);
+});
+
+test("candidate saved searches can edit filters and explain the master email preference", () => {
+  const html = publicAssets();
+  const script = readFileSync("public/app.js", "utf8");
+
+  assert.ok(script, "candidate application script exists");
+  assert.match(html, /data-edit-saved-search=/);
+  assert.match(html, /id="saved-search-edit-mode"/);
+  assert.match(html, /Allow job-alert emails, including saved-search alerts/);
+  assert.match(html, /master job-alert email setting in My profile/);
+  assert.match(script, /method: editing \? "PATCH" : "POST"/);
+  assert.match(script, /state\.editingSavedSearch = savedSearch/);
+  assert.match(script, /minimumSalary === null \? null : Number\(minimumSalary\)/);
+});
+
+test("admin commercial billing exposes retry controls for captured-order fulfillment", () => {
+  const html = readFileSync("public/admin/index.html", "utf8");
+
+  assert.match(html, /Captured orders needing fulfillment recovery/);
+  assert.match(html, /\/api\/admin\/employer-commercial\/action-required/);
+  assert.match(html, /retry-fulfillment/);
+  assert.match(html, /Retry fulfillment/);
 });

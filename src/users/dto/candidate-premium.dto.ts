@@ -32,6 +32,12 @@ export class CreateCandidatePremiumCheckoutDto {
   @MaxLength(40)
   @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   productKey!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/)
+  couponCode?: string;
 }
 
 export class CreateCandidatePremiumProductDto {

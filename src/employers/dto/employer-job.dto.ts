@@ -5,8 +5,8 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
-  IsIn,
   IsInt,
+  IsIn,
   IsOptional,
   IsString,
   Matches,
@@ -35,6 +35,26 @@ export class JobApplicationQuestionDto {
 
   @IsBoolean()
   required!: boolean;
+
+  @IsOptional()
+  @IsIn(["text", "yes_no", "single_choice"])
+  type?: "text" | "yes_no" | "single_choice";
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  options?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  eligibilityCheck?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  ineligibleAnswer?: string;
 }
 
 export class JobRequiredDocumentDto {
@@ -92,6 +112,15 @@ export class CreateEmployerJobDto {
   @MaxLength(60, { each: true })
   @Matches(/\S/, { each: true })
   skills?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_JOB_SKILLS)
+  @IsString({ each: true })
+  @MinLength(1, { each: true })
+  @MaxLength(60, { each: true })
+  @Matches(/\S/, { each: true })
+  preferredSkills?: string[];
 
   @IsOptional()
   @IsInt()

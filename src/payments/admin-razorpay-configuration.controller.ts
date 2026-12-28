@@ -38,4 +38,9 @@ export class AdminRazorpayConfigurationController {
   testConnection() {
     return this.configuration.testConnection();
   }
+
+  @Post("validate-plans")
+  validatePlans() {
+    return this.configuration.validateEmployerPlans();
+  }
 }

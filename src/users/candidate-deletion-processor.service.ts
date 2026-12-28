@@ -28,6 +28,15 @@ interface StoredFile {
   path: string;
 }
 
+class DeletionRequestProcessingError extends Error {
+  constructor(
+    readonly requestId: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 @Injectable()
 export class CandidateDeletionProcessor
   implements OnModuleInit, OnModuleDestroy
@@ -70,67 +79,122 @@ export class CandidateDeletionProcessor
   }
 
   private async processScheduledRequests(): Promise<void> {
+    const failedRequestIds: number[] = [];
     for (let count = 0; count < 20; count += 1) {
-      if (!(await this.processOneDueRequest())) return;
+      try {
+        if (!(await this.processOneDueRequest(failedRequestIds))) return;
+      } catch (error) {
+        if (error instanceof DeletionRequestProcessingError)
+          failedRequestIds.push(error.requestId);
+        this.logger.error(
+          `Candidate deletion request processing failed: ${
+            error instanceof Error ? error.message : "unknown error"
+          }`,
+        );
+      }
     }
   }
 
-  private async processOneDueRequest(): Promise<boolean> {
-    const completedRequestId = await this.dataSource.transaction(
-      async (manager) => {
-        const [request] = (await manager.query(
-          `
+  private async processOneDueRequest(
+    excludedRequestIds: number[] = [],
+  ): Promise<boolean> {
+    let selectedRequestId: number | null = null;
+    let completedRequestId: number | null;
+    try {
+      completedRequestId = await this.dataSource.transaction(
+        async (manager) => {
+          const [request] = (await manager.query(
+            `
           SELECT id, requester_user_id AS "requesterUserId"
           FROM candidate_deletion_requests
           WHERE status = 'scheduled'
             AND scheduled_for <= now()
+            AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+            AND NOT (id = ANY($1::integer[]))
           ORDER BY scheduled_for ASC, id ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED
         `,
-        )) as DueDeletionRequest[];
+            [excludedRequestIds],
+          )) as DueDeletionRequest[];
 
-        if (!request) return null;
+          if (!request) return null;
+          selectedRequestId = request.id;
 
-        if (request.requesterUserId !== null) {
-          const [account] = (await manager.query(
-            `
+          if (request.requesterUserId !== null) {
+            const [account] = (await manager.query(
+              `
             SELECT id, email, role
             FROM users
             WHERE id = $1
             FOR UPDATE
           `,
-            [request.requesterUserId],
-          )) as CandidateAccount[];
+              [request.requesterUserId],
+            )) as CandidateAccount[];
 
-          if (account) {
-            if (account.role !== UserRole.CANDIDATE) {
-              throw new Error(
-                `Deletion request ${request.id} no longer belongs to a candidate account.`,
-              );
+            if (account) {
+              if (account.role !== UserRole.CANDIDATE) {
+                throw new Error(
+                  `Deletion request ${request.id} no longer belongs to a candidate account.`,
+                );
+              }
+              await this.removePrivateFiles(manager, account.id);
+              await this.anonymizeCandidate(manager, account);
+              await this.search.removeCandidate(account.id, manager);
             }
-            await this.removePrivateFiles(manager, account.id);
-            await this.anonymizeCandidate(manager, account);
-            await this.search.removeCandidate(account.id, manager);
           }
-        }
 
-        await manager.query(
-          `
+          await manager.query(
+            `
           UPDATE candidate_deletion_requests
           SET status = 'completed',
               requester_user_id = NULL,
               details = NULL,
               review_note = NULL,
+              processing_attempts = 0,
+              next_attempt_at = NULL,
+              last_processing_error = NULL,
               completed_at = now()
           WHERE id = $1
         `,
-          [request.id],
-        );
+            [request.id],
+          );
 
-        return request.id;
-      },
-    );
+          return request.id;
+        },
+      );
+    } catch (error) {
+      if (selectedRequestId !== null) {
+        try {
+          await this.dataSource.query(
+            `
+            UPDATE candidate_deletion_requests
+            SET processing_attempts = processing_attempts + 1,
+                next_attempt_at = now() + make_interval(
+                  secs => LEAST(86400, (60 * POWER(2, LEAST(processing_attempts, 11)))::integer)
+                ),
+                last_processing_error = 'processing_failed'
+            WHERE id = $1 AND status = 'scheduled'
+          `,
+            [selectedRequestId],
+          );
+        } catch (retryError) {
+          throw new DeletionRequestProcessingError(
+            selectedRequestId,
+            `Deletion request ${selectedRequestId} failed and retry state could not be saved: ${
+              retryError instanceof Error ? retryError.message : "unknown error"
+            }`,
+          );
+        }
+        throw new DeletionRequestProcessingError(
+          selectedRequestId,
+          `Deletion request ${selectedRequestId} failed: ${
+            error instanceof Error ? error.message : "unknown error"
+          }`,
+        );
+      }
+      throw error;
+    }
 
     if (completedRequestId === null) return false;
     this.logger.log(
@@ -259,6 +323,37 @@ export class CandidateDeletionProcessor
     );
     await manager.query(
       "DELETE FROM candidate_quick_apply_preferences WHERE user_id = $1",
+      [candidateId],
+    );
+    await manager.query(
+      "DELETE FROM candidate_recommendation_feedback WHERE candidate_user_id = $1",
+      [candidateId],
+    );
+    await manager.query(
+      "DELETE FROM employer_candidate_match_reviews WHERE candidate_user_id = $1",
+      [candidateId],
+    );
+    await manager.query(
+      "DELETE FROM support_cases WHERE requester_user_id = $1",
+      [candidateId],
+    );
+    await manager.query(
+      `
+      UPDATE reports
+      SET reporter_user_id = CASE
+            WHEN reporter_user_id = $1 THEN NULL
+            ELSE reporter_user_id
+          END,
+          details = NULL,
+          reporter_message = NULL,
+          resolution_note = NULL,
+          resolved_by_user_id = CASE
+            WHEN resolved_by_user_id = $1 THEN NULL
+            ELSE resolved_by_user_id
+          END
+      WHERE reporter_user_id = $1
+         OR (target_type = 'user' AND target_id = $1)
+    `,
       [candidateId],
     );
     await manager.query("DELETE FROM user_notifications WHERE user_id = $1", [

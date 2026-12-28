@@ -52,7 +52,9 @@ test("public search requires each term in searchable fields and coalesces identi
   const cacheWrites = [];
   const service = Object.create(JobsService.prototype);
   service.publicJobQueries = new Map();
+  service.publicCompanyQueries = new Map();
   service.publicJobCacheGeneration = 0;
+  service.publicCompanyCache = null;
   service.cache = {
     get: async () => null,
     set: async (...args) => cacheWrites.push(args),
@@ -126,7 +128,9 @@ test("empty index results still allow PostgreSQL to return matching jobs", async
   const companiesBuilder = createQueryBuilder();
   const service = Object.create(JobsService.prototype);
   service.publicJobQueries = new Map();
+  service.publicCompanyQueries = new Map();
   service.publicJobCacheGeneration = 0;
+  service.publicCompanyCache = null;
   service.search = { searchIds: async () => [] };
   service.jobsRepository = {
     createQueryBuilder: (alias) =>

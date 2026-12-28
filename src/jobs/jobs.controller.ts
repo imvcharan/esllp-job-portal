@@ -8,6 +8,7 @@ import {
   Query,
 } from "@nestjs/common";
 import { JobsService } from "./jobs.service";
+import { toPublicJobResponse } from "./public-job-response";
 
 @Controller("jobs")
 export class JobsController {
@@ -18,8 +19,13 @@ export class JobsController {
     return this.jobsService.jobOptions();
   }
 
+  @Get("discovery-options")
+  discoveryOptions() {
+    return this.jobsService.publicDiscoveryOptions();
+  }
+
   @Get()
-  findAll(
+  async findAll(
     @Query("q") query?: string,
     @Query("location") location?: string,
     @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
@@ -32,6 +38,8 @@ export class JobsController {
     @Query("industry") industry?: string,
     @Query("minimumSalary", new DefaultValuePipe(0), ParseIntPipe)
     minimumSalary = 0,
+    @Query("maximumSalary", new ParseIntPipe({ optional: true }))
+    maximumSalary?: number,
     @Query("salaryCurrency") salaryCurrency?: string,
     @Query("salaryPeriod") salaryPeriod?: string,
     @Query("freshnessDays", new DefaultValuePipe(0), ParseIntPipe)
@@ -39,7 +47,7 @@ export class JobsController {
     @Query("sort") sort?: string,
     @Query("skill") skill?: string,
   ) {
-    return this.jobsService.findAll({
+    const result = await this.jobsService.findAll({
       query,
       location,
       page,
@@ -51,12 +59,17 @@ export class JobsController {
       category,
       industry,
       minimumSalary,
+      maximumSalary,
       salaryCurrency,
       salaryPeriod,
       freshnessDays,
       sort,
       skill,
     });
+    return {
+      ...result,
+      items: result.items.map(toPublicJobResponse),
+    };
   }
 
   @Get(":id")
@@ -65,6 +78,6 @@ export class JobsController {
     if (!job) {
       throw new NotFoundException(`Job ${id} was not found`);
     }
-    return job;
+    return toPublicJobResponse(job);
   }
 }

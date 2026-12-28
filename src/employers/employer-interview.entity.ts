@@ -59,6 +59,17 @@ export class EmployerInterview {
   @Column({ name: "starts_at", type: "timestamptz" })
   startsAt!: Date;
 
+  @Column({
+    name: "round_name",
+    type: "varchar",
+    length: 80,
+    default: "Interview",
+  })
+  roundName!: string;
+
+  @Column({ name: "round_number", type: "smallint", default: 1 })
+  roundNumber!: number;
+
   @Column({ name: "duration_minutes", type: "integer", default: 30 })
   durationMinutes!: number;
 

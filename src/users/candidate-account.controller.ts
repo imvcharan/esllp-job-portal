@@ -60,6 +60,13 @@ export class CandidateAccountController {
   ) {
     return this.accountService.requestDeletion(user, dto);
   }
+
+  @Post("deletion-request/cancel")
+  @Header("Cache-Control", "private, no-store")
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  cancelDeletionRequest(@CurrentUser() user: AuthenticatedUser) {
+    return this.accountService.cancelDeletionRequest(user);
+  }
 }
 
 @Controller("admin/privacy-requests")

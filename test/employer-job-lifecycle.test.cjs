@@ -10,7 +10,7 @@ const {
   FeaturedJobPlacement,
 } = require("../dist/employers/featured-job-placement.entity.js");
 
-test("admin moderation refuses activation when the organization quota is full", async () => {
+test("admin moderation approves a full-quota job but holds it inactive for paid posting", async () => {
   const job = {
     id: 7,
     title: "Engineer",
@@ -31,24 +31,44 @@ test("admin moderation refuses activation when the organization quota is full", 
       return value;
     },
   };
+  const organizationRepository = {
+    findOne: async () => ({
+      id: 12,
+      planKey: "free",
+      subscriptionStatus: "inactive",
+      subscriptionCurrentPeriodEnd: null,
+      subscriptionPlanSnapshot: null,
+    }),
+  };
   service.jobsRepository = {
     manager: {
       transaction: async (callback) =>
         callback({
-          getRepository: () => jobRepository,
+          getRepository: (entity) =>
+            entity === EmployerOrganization
+              ? organizationRepository
+              : jobRepository,
+          query: async () => [{ active: 1 }],
         }),
     },
   };
-  service.assertOrganizationJobQuota = async () => {
-    throw new ConflictException("Plan quota reached.");
+  service.razorpayConfiguration = {
+    billingPolicy: async () => ({ pastDueGraceDays: 0 }),
+    employerPlans: async () => ({}),
   };
+  service.auditService = { record: async () => undefined };
+  service.invalidatePublicJobCache = async () => undefined;
 
-  await assert.rejects(
-    service.moderate(7, "approved", "Reviewed.", { id: 1 }),
-    ConflictException,
+  const result = await service.moderate(
+    7,
+    "approved",
+    "Reviewed.",
+    { id: 1 },
   );
+  assert.equal(result.moderationStatus, "approved");
   assert.equal(job.isActive, false);
-  assert.deepEqual(saved, []);
+  assert.equal(result.requiresPostingPurchase, true);
+  assert.deepEqual(saved, [job]);
 });
 
 test("admin quota helper counts active company jobs against the same paid-plan limits", async () => {
@@ -225,6 +245,7 @@ test("featured placement creation validates active company jobs and records plac
     {
       jobId: 8,
       placementType: "search",
+      fundingType: "paid_reference",
       startsAt: "2030-01-01T10:00:00.000Z",
       endsAt: "2030-01-08T10:00:00.000Z",
       paymentReference: " pay_123 ",

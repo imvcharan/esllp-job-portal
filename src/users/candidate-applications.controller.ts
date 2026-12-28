@@ -32,6 +32,10 @@ import {
   QuickApplyDto,
   SaveQuickApplyPreferenceDto,
 } from "./dto/quick-apply.dto";
+import {
+  candidateDocumentMaximumBytes,
+  validateCandidateDocument,
+} from "./candidate-document-validation";
 
 @Controller("candidate/applications")
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -95,7 +99,9 @@ export class CandidateApplicationsController {
   @Header("Cache-Control", "private, no-store")
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @UseInterceptors(
-    FileInterceptor("file", { limits: { fileSize: 8 * 1024 * 1024 } }),
+    FileInterceptor("file", {
+      limits: { fileSize: candidateDocumentMaximumBytes },
+    }),
   )
   async uploadDocument(
     @CurrentUser() user: AuthenticatedUser,
@@ -105,26 +111,16 @@ export class CandidateApplicationsController {
   ) {
     if (!file)
       throw new BadRequestException("Choose a PDF or DOCX document to upload.");
-    const isPdf =
-      file.buffer.subarray(0, 5).toString("ascii") === "%PDF-" &&
-      (file.mimetype === "application/pdf" ||
-        file.originalname.toLowerCase().endsWith(".pdf"));
-    const isDocx =
-      file.buffer.subarray(0, 4).toString("ascii") === "PK\u0003\u0004" &&
-      (file.mimetype ===
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-        file.originalname.toLowerCase().endsWith(".docx"));
-    if (!isPdf && !isDocx)
-      throw new BadRequestException(
-        "Application documents must be valid PDF or DOCX files.",
-      );
+    const document = validateCandidateDocument(
+      file.buffer,
+      file.mimetype,
+      file.originalname,
+    );
     await this.fileScan.scan(file.buffer);
     return this.applicationsService.uploadDocument(user, jobId, documentId, {
       buffer: file.buffer,
       originalname: file.originalname,
-      contentType: isPdf
-        ? "application/pdf"
-        : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      contentType: document.mimeType,
     });
   }
 
@@ -153,8 +149,15 @@ export class CandidateApplicationsController {
   messages(
     @CurrentUser() user: AuthenticatedUser,
     @Param("applicationId", ParseIntPipe) applicationId: number,
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
   ) {
-    return this.applicationsService.listMessages(user, applicationId);
+    return this.applicationsService.listMessages(
+      user,
+      applicationId,
+      page,
+      limit,
+    );
   }
 
   @Post("records/:applicationId/messages")

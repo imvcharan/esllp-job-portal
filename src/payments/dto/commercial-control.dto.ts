@@ -1,4 +1,14 @@
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from "class-validator";
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsBoolean,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+} from "class-validator";
 
 export class CreatePaymentCouponDto {
   @IsString()
@@ -28,11 +38,42 @@ export class CreatePaymentCouponDto {
   endsAt?: string;
 }
 
+export class UpdatePaymentCouponDto {
+  @IsOptional()
+  @IsIn(["percentage", "fixed"])
+  discountType?: "percentage" | "fixed";
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100_000_000)
+  discountValuePaise?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1_000_000)
+  maxRedemptions?: number | null;
+
+  @IsOptional()
+  @IsString()
+  startsAt?: string | null;
+
+  @IsOptional()
+  @IsString()
+  endsAt?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
 export class CreatePaymentRefundDto {
-  @IsIn(["candidate", "employer"])
-  paymentSource!: "candidate" | "employer";
+  @IsIn(["candidate", "employer", "commercial"])
+  paymentSource!: "candidate" | "employer" | "commercial";
 
   @IsString()
+  @MinLength(1)
   @MaxLength(100)
   paymentReference!: string;
 
@@ -42,6 +83,7 @@ export class CreatePaymentRefundDto {
   amountPaise!: number;
 
   @IsString()
+  @MinLength(3)
   @MaxLength(1000)
   reason!: string;
 }
@@ -50,8 +92,28 @@ export class ReviewPaymentRefundDto {
   @IsIn(["approved", "rejected"])
   status!: "approved" | "rejected";
 
-  @IsOptional()
   @IsString()
+  @MinLength(3)
   @MaxLength(1000)
-  reviewNote?: string;
+  reviewNote!: string;
+}
+
+export class ReconcilePaymentDto {
+  @IsIn(["candidate", "employer", "commercial"])
+  paymentSource!: "candidate" | "employer" | "commercial";
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  reference!: string;
+}
+
+export class AdminInvoiceAccessDto {
+  @IsIn(["candidate", "employer", "commercial"])
+  paymentSource!: "candidate" | "employer" | "commercial";
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  paymentReference!: string;
 }

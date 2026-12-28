@@ -75,9 +75,18 @@ test("candidate index IDs are rechecked against recruiter visibility in PostgreS
   };
   service.auditService = { record: async () => {} };
 
-  const result = await service.searchCandidates({ id: 7 }, "React");
+  const result = await service.searchCandidates(
+    { id: 7 },
+    "React",
+    1_000_000,
+    50,
+  );
 
   assert.equal(result.items[0].candidateId, 42);
+  assert.equal(result.page, 1_000);
+  assert.ok(builder.calls.some(([method, offset]) =>
+    method === "skip" && offset === 49_950,
+  ));
   assert.equal(result.items[0].resumeAccessAvailable, false);
   assert.equal(result.items[0].resumeScanStatus, "pending");
   assert.ok(

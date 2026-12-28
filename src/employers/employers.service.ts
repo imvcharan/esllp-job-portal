@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  InternalServerErrorException,
   Logger,
   OnModuleDestroy,
   OnModuleInit,
@@ -22,6 +23,7 @@ import {
 import {
   DataSource,
   EntityManager,
+  In,
   IsNull,
   MoreThan,
   QueryFailedError,
@@ -64,6 +66,7 @@ import { EmployerApplicationNote } from "./employer-application-note.entity";
 import { EmployerApplicationTag } from "./employer-application-tag.entity";
 import { EmployerInterview } from "./employer-interview.entity";
 import { EmployerInterviewFeedback } from "./employer-interview-feedback.entity";
+import { EmployerInterviewParticipant } from "./employer-interview-participant.entity";
 import {
   EmployerOrganizationMember,
   OrganizationMemberRole,
@@ -75,7 +78,13 @@ import { RazorpayConfigurationService } from "../payments/razorpay-configuration
 import { PlatformConfigurationService } from "../platform-config/platform-configuration.service";
 import { EmployerSavedSearch } from "./employer-saved-search.entity";
 import { EmployerApplicationScorecard } from "./employer-application-scorecard.entity";
+import { EmployerCandidateMatchReview } from "./employer-candidate-match-review.entity";
 import { EmployerApplicationScorecardDto } from "./dto/employer-application-scorecard.dto";
+import { EmployerCandidateMatchReviewDto } from "./dto/employer-candidate-match-review.dto";
+import {
+  APPLICATION_SCORECARD_CRITERIA,
+  normalizeScorecardScores,
+} from "./application-scorecard-rubric";
 import { CandidateApplicationDocument } from "../users/candidate-application-document.entity";
 import { CreateEmployerSavedSearchDto } from "./dto/employer-saved-search.dto";
 import { UpdateEmployerSavedSearchDto } from "./dto/update-employer-saved-search.dto";
@@ -90,6 +99,14 @@ import { GoogleCalendarService } from "./google-calendar.service";
 import { UpdateEmployerBillingProfileDto } from "./dto/update-employer-billing-profile.dto";
 import { OpenSearchService } from "../infrastructure/open-search.service";
 import { backgroundWorkersEnabled } from "../infrastructure/process-role";
+import {
+  analyzeSkillGap,
+  interviewQuestionDrafts,
+  jobDescriptionOutline,
+  reviewJobDescription,
+  skillMatchVariants,
+} from "../intelligence/local-assistance";
+import { LocalJobAssistanceDto } from "./dto/local-job-assistance.dto";
 
 type PaidPlanKey = "starter" | "growth" | "business" | "enterprise";
 
@@ -159,6 +176,8 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     private readonly tags: Repository<EmployerApplicationTag>,
     @InjectRepository(EmployerInterview)
     private readonly interviews: Repository<EmployerInterview>,
+    @InjectRepository(EmployerInterviewParticipant)
+    private readonly interviewParticipants: Repository<EmployerInterviewParticipant>,
     @InjectRepository(EmployerInterviewFeedback)
     private readonly interviewFeedback: Repository<EmployerInterviewFeedback>,
     @InjectRepository(UserNotification)
@@ -167,6 +186,8 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     private readonly employerSavedSearches: Repository<EmployerSavedSearch>,
     @InjectRepository(EmployerApplicationScorecard)
     private readonly scorecards: Repository<EmployerApplicationScorecard>,
+    @InjectRepository(EmployerCandidateMatchReview)
+    private readonly candidateMatchReviews: Repository<EmployerCandidateMatchReview>,
     @InjectRepository(CandidateApplicationDocument)
     private readonly applicationDocuments: Repository<CandidateApplicationDocument>,
     private readonly applicationsService: CandidateApplicationsService,
@@ -503,6 +524,8 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, APPLICATION_MANAGERS);
+    const applicationStages = (await this.platformConfiguration.get())
+      .applicationStages;
     const parseDate = (value: string | undefined) => {
       if (!value) return null;
       const date = new Date(`${value}T00:00:00.000Z`);
@@ -516,7 +539,9 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const from = parseDate(query.from);
     const to = parseDate(query.to);
     if (from && to && from > to)
-      throw new BadRequestException("The start date must not follow the end date.");
+      throw new BadRequestException(
+        "The start date must not follow the end date.",
+      );
     if (
       from &&
       to &&
@@ -536,12 +561,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       }))
     )
       throw new NotFoundException("Job was not found in this company.");
-    const parameters = [
-      from,
-      to,
-      query.jobId ?? null,
-      context.organization.id,
-    ];
+    const parameters = [from, to, query.jobId ?? null, context.organization.id];
     const baseFilters = `
       job.organization_id = $4
       AND ($1::date IS NULL OR application.created_at >= $1::date)
@@ -554,10 +574,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       recruiterWorkload,
       interviewOutcomes,
       applicantCount,
-    ] =
-      await Promise.all([
-        this.dataSource.query(
-          `WITH filtered_applications AS (
+      sourcePerformance,
+    ] = await Promise.all([
+      this.dataSource.query(
+        `WITH filtered_applications AS (
              SELECT application.id, application.status
              FROM candidate_applications application
              INNER JOIN jobs job ON job.id = application.job_id
@@ -575,10 +595,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
            FROM reached_stages
            GROUP BY stage
            ORDER BY stage`,
-          parameters,
-        ) as Promise<Array<{ status: string; count: number | string }>>,
-        this.dataSource.query(
-          `WITH filtered_applications AS (
+        parameters,
+      ) as Promise<Array<{ status: string; count: number | string }>>,
+      this.dataSource.query(
+        `WITH filtered_applications AS (
              SELECT application.id, application.created_at, application.status
              FROM candidate_applications application
              INNER JOIN jobs job ON job.id = application.job_id
@@ -601,16 +621,16 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
                   ))::numeric, 1) AS "medianDaysToHire"
            FROM hires
            WHERE hired_at IS NOT NULL`,
-          parameters,
-        ) as Promise<
-          Array<{
-            hired: number | string;
-            averageDaysToHire: number | string | null;
-            medianDaysToHire: number | string | null;
-          }>
-        >,
-        this.dataSource.query(
-          `SELECT COALESCE(application.assigned_to_user_id, 0)::int AS "userId",
+        parameters,
+      ) as Promise<
+        Array<{
+          hired: number | string;
+          averageDaysToHire: number | string | null;
+          medianDaysToHire: number | string | null;
+        }>
+      >,
+      this.dataSource.query(
+        `SELECT COALESCE(application.assigned_to_user_id, 0)::int AS "userId",
                   COALESCE(member.display_name, 'Unassigned') AS "recruiter",
                   COUNT(*)::int AS "assignedCount",
                   COUNT(*) FILTER (
@@ -624,18 +644,18 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
            WHERE ${baseFilters}
            GROUP BY application.assigned_to_user_id, member.display_name
            ORDER BY "assignedCount" DESC, recruiter`,
-          parameters,
-        ) as Promise<
-          Array<{
-            userId: number;
-            recruiter: string;
-            assignedCount: number | string;
-            openCount: number | string;
-            hiredCount: number | string;
-          }>
-        >,
-        this.dataSource.query(
-          `SELECT interview.status,
+        parameters,
+      ) as Promise<
+        Array<{
+          userId: number;
+          recruiter: string;
+          assignedCount: number | string;
+          openCount: number | string;
+          hiredCount: number | string;
+        }>
+      >,
+      this.dataSource.query(
+        `SELECT interview.status,
                   interview.candidate_response AS "candidateResponse",
                   COUNT(*)::int AS count
            FROM employer_interviews interview
@@ -645,31 +665,113 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
            WHERE ${baseFilters}
            GROUP BY interview.status, interview.candidate_response
            ORDER BY interview.status, interview.candidate_response`,
-          parameters,
-        ) as Promise<
-          Array<{
-            status: string;
-            candidateResponse: string;
-            count: number | string;
-          }>
-        >,
-        this.dataSource.query(
-          `SELECT COUNT(*)::int AS total
+        parameters,
+      ) as Promise<
+        Array<{
+          status: string;
+          candidateResponse: string;
+          count: number | string;
+        }>
+      >,
+      this.dataSource.query(
+        `SELECT COUNT(*)::int AS total
            FROM candidate_applications application
            INNER JOIN jobs job ON job.id = application.job_id
            WHERE ${baseFilters}`,
-          parameters,
-        ) as Promise<Array<{ total: number | string }>>,
-      ]);
+        parameters,
+      ) as Promise<Array<{ total: number | string }>>,
+      this.dataSource.query(
+        `WITH filtered_applications AS (
+             SELECT application.id, application.created_at,
+                    application.source_attribution
+             FROM candidate_applications application
+             INNER JOIN jobs job ON job.id = application.job_id
+             WHERE ${baseFilters}
+           ), status_events AS (
+             SELECT history.application_id,
+                    BOOL_OR(history.to_status = 'interview') AS reached_interview,
+                    MIN(history.created_at) FILTER (
+                      WHERE history.to_status = 'hired'
+                    ) AS hired_at
+             FROM candidate_application_status_history history
+             INNER JOIN filtered_applications application
+               ON application.id = history.application_id
+             GROUP BY history.application_id
+           )
+           SELECT COALESCE(
+                    NULLIF(application.source_attribution ->> 'source', ''),
+                    'unknown'
+                  ) AS source,
+                  COALESCE(
+                    NULLIF(application.source_attribution ->> 'medium', ''),
+                    'unknown'
+                  ) AS medium,
+                  COALESCE(
+                    NULLIF(application.source_attribution ->> 'campaign', ''),
+                    'unknown'
+                  ) AS campaign,
+                  COUNT(*)::int AS applicants,
+                  COUNT(*) FILTER (
+                    WHERE COALESCE(events.reached_interview, false)
+                  )::int AS interviews,
+                  COUNT(*) FILTER (
+                    WHERE events.hired_at IS NOT NULL
+                  )::int AS hires,
+                  ROUND((AVG(
+                    EXTRACT(EPOCH FROM (events.hired_at - application.created_at)) / 86400
+                  ) FILTER (
+                    WHERE events.hired_at IS NOT NULL
+                  ))::numeric, 1) AS "averageDaysToHire"
+           FROM filtered_applications application
+           LEFT JOIN status_events events
+             ON events.application_id = application.id
+           GROUP BY 1, 2, 3
+           ORDER BY applicants DESC, source, medium, campaign
+           LIMIT 100`,
+        parameters,
+      ) as Promise<
+        Array<{
+          source: string;
+          medium: string;
+          campaign: string;
+          applicants: number | string;
+          interviews: number | string;
+          hires: number | string;
+          averageDaysToHire: number | string | null;
+        }>
+      >,
+    ]);
     const total = Number(applicantCount[0]?.total ?? 0);
     const counts = new Map(
       stageCounts.map((entry) => [entry.status, Number(entry.count)]),
+    );
+    const configuredStageKeys = applicationStages
+      .filter((stage) => stage.key !== "rejected")
+      .map((stage) => stage.key);
+    const funnelOrder = new Map(
+      [
+        ...configuredStageKeys,
+        "offer",
+        "offer_accepted",
+        "hired",
+        "offer_declined",
+        "rejected",
+        "withdrawal_requested",
+        "withdrawn",
+        "offer_expired",
+      ].map((status, index) => [status, index]),
+    );
+    const orderedStageCounts = [...stageCounts].sort(
+      (left, right) =>
+        (funnelOrder.get(left.status) ?? Number.MAX_SAFE_INTEGER) -
+          (funnelOrder.get(right.status) ?? Number.MAX_SAFE_INTEGER) ||
+        left.status.localeCompare(right.status),
     );
     const hireMetrics = timeToHire[0];
     return {
       generatedAt: new Date().toISOString(),
       filters: { from, to, jobId: query.jobId ?? null },
-      funnel: stageCounts.map((entry) => ({
+      funnel: orderedStageCounts.map((entry) => ({
         status: entry.status,
         count: Number(entry.count),
         percentOfApplicants:
@@ -698,6 +800,27 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             ? null
             : Number(hireMetrics.medianDaysToHire),
       },
+      sourcePerformance: sourcePerformance.map((entry) => {
+        const applicants = Number(entry.applicants);
+        const interviews = Number(entry.interviews);
+        const hires = Number(entry.hires);
+        return {
+          ...entry,
+          applicants,
+          interviews,
+          hires,
+          interviewRate:
+            applicants > 0
+              ? Math.round((interviews / applicants) * 1000) / 10
+              : 0,
+          hireRate:
+            applicants > 0 ? Math.round((hires / applicants) * 1000) / 10 : 0,
+          averageDaysToHire:
+            entry.averageDaysToHire == null
+              ? null
+              : Number(entry.averageDaysToHire),
+        };
+      }),
       recruiterWorkload: recruiterWorkload.map((entry) => ({
         ...entry,
         assignedCount: Number(entry.assignedCount),
@@ -708,6 +831,52 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         ...entry,
         count: Number(entry.count),
       })),
+    };
+  }
+
+  async localJobAssistance(
+    user: AuthenticatedUser,
+    dto: LocalJobAssistanceDto,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, JOB_MANAGERS);
+    if (
+      dto.salaryMin !== undefined &&
+      dto.salaryMax !== undefined &&
+      dto.salaryMax < dto.salaryMin
+    ) {
+      throw new BadRequestException(
+        "Maximum salary must be greater than or equal to minimum salary.",
+      );
+    }
+
+    const suggestions = reviewJobDescription(dto);
+    const interviewQuestions = interviewQuestionDrafts(
+      dto.title,
+      dto.skills ?? [],
+      dto.preferredSkills ?? [],
+    );
+    await this.auditService.record({
+      actorUserId: user.id,
+      action: "employer.local_job_assistance_generated",
+      targetType: "employer_organization",
+      targetId: context.organization.id,
+      details: {
+        suggestionCodes: suggestions.map(({ code }) => code).join(","),
+        interviewQuestionCount: interviewQuestions.length,
+        provider: "local-rules-v1",
+        reviewRequired: true,
+      },
+    });
+    return {
+      provider: "local-rules-v1",
+      reviewRequired: true,
+      suggestions,
+      descriptionOutline: jobDescriptionOutline(dto.title),
+      interviewQuestions,
+      notice:
+        "These local draft suggestions are not AI-generated or validated facts. Review and edit them before saving or using them.",
     };
   }
 
@@ -742,10 +911,18 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const countByJob = new Map(
       counts.map((item) => [Number(item.jobId), Number(item.count)]),
     );
+    const [limits, activeJobCount] = await Promise.all([
+      this.limitsFor(organization),
+      this.jobs.countBy({ organizationId: organization.id, isActive: true }),
+    ]);
     return {
       items: items.map((job) => ({
         ...job,
         applicationCount: countByJob.get(job.id) ?? 0,
+        requiresPostingPurchase:
+          !job.isActive &&
+          job.moderationStatus === "approved" &&
+          activeJobCount >= limits.activeJobs,
         expired: Boolean(
           job.applicationDeadline &&
           job.applicationDeadline < currentJobDeadlineDate(),
@@ -754,7 +931,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       total,
       page: safePage,
       limit: safeLimit,
-      limits: await this.limitsFor(organization),
+      limits,
     };
   }
 
@@ -799,11 +976,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const rows = await Promise.all(
       jobInputs.map(async (input, index) => {
         const row = index + 2;
-        if (
-          typeof input !== "object" ||
-          input === null ||
-          Array.isArray(input)
-        )
+        if (typeof input !== "object" || input === null || Array.isArray(input))
           return {
             row,
             valid: false,
@@ -821,15 +994,14 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           );
           const children = (items: typeof error.children): string[] =>
             (items ?? []).flatMap((child) => {
-              const childErrors = Object.values(
-                child.constraints ?? {},
-              ).map((message) => `${field}.${child.property}: ${message}`);
+              const childErrors = Object.values(child.constraints ?? {}).map(
+                (message) => `${field}.${child.property}: ${message}`,
+              );
               return [...childErrors, ...children(child.children)];
             });
           return [...own, ...children(error.children)];
         });
-        if (errors.length)
-          return { row, valid: false, errors };
+        if (errors.length) return { row, valid: false, errors };
         try {
           this.validateSalary(dto.salaryMin, dto.salaryMax);
           await this.assertEmployerJobTaxonomies({
@@ -920,6 +1092,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       category: dto.category?.trim() || null,
       industry: dto.industry?.trim() || null,
       skills: normalizeJobSkills(dto.skills),
+      preferredSkills: normalizeJobSkills(dto.preferredSkills),
       workplaceType: dto.workplaceType?.trim() || "onsite",
       employmentType: dto.employmentType?.trim() || "full-time",
       salaryMin: dto.salaryMin ?? null,
@@ -1039,6 +1212,9 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         dto.skills !== undefined &&
           JSON.stringify(normalizeJobSkills(dto.skills)) !==
             JSON.stringify(job.skills),
+        dto.preferredSkills !== undefined &&
+          JSON.stringify(normalizeJobSkills(dto.preferredSkills)) !==
+            JSON.stringify(job.preferredSkills),
         dto.workplaceType !== undefined &&
           dto.workplaceType.trim() !== job.workplaceType,
         dto.employmentType !== undefined &&
@@ -1064,6 +1240,8 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     if (dto.category !== undefined) job.category = dto.category?.trim() || null;
     if (dto.industry !== undefined) job.industry = dto.industry?.trim() || null;
     if (dto.skills !== undefined) job.skills = normalizeJobSkills(dto.skills);
+    if (dto.preferredSkills !== undefined)
+      job.preferredSkills = normalizeJobSkills(dto.preferredSkills);
     if (dto.workplaceType !== undefined)
       job.workplaceType = dto.workplaceType.trim();
     if (dto.employmentType !== undefined)
@@ -1280,7 +1458,11 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     query: EmployerApplicantsQueryDto,
     organizationId?: number,
   ) {
-    const { organization } = await this.getContext(user.id, organizationId);
+    const { organization, membership } = await this.getContext(
+      user.id,
+      organizationId,
+    );
+    this.requireRole(membership, APPLICATION_MANAGERS);
     const applicationStages = (await this.platformConfiguration.get())
       .applicationStages;
     const systemStatuses = new Set([
@@ -1332,6 +1514,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     if (query.assignee && query.assignee !== "all") {
       if (query.assignee === "unassigned") {
         builder.andWhere("application.assignedToUserId IS NULL");
+      } else if (query.assignee === "mine") {
+        builder.andWhere("application.assignedToUserId = :assigneeUserId", {
+          assigneeUserId: user.id,
+        });
       } else {
         builder.andWhere("application.assignedToUserId = :assigneeUserId", {
           assigneeUserId: Number(query.assignee),
@@ -1448,6 +1634,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       applicationIds.length
         ? this.applicationStatuses.find({
             where: applicationIds.map((applicationId) => ({ applicationId })),
+            relations: { changedBy: true },
             order: { createdAt: "ASC", id: "ASC" },
           })
         : Promise.resolve([]);
@@ -1488,7 +1675,13 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       tagsPromise,
       interviewsPromise,
     ]);
-    const [offers, scorecards, documents, interviewFeedback] = await Promise.all([
+    const [
+      offers,
+      scorecards,
+      documents,
+      interviewFeedback,
+      interviewParticipants,
+    ] = await Promise.all([
       applicationIds.length
         ? this.offers.find({
             where: applicationIds.map((applicationId) => ({ applicationId })),
@@ -1518,6 +1711,15 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             })),
             relations: { reviewer: true },
             order: { updatedAt: "DESC" },
+          })
+        : Promise.resolve([]),
+      interviews.length
+        ? this.interviewParticipants.find({
+            where: interviews.map((interview) => ({
+              interviewId: interview.id,
+            })),
+            relations: { user: true },
+            order: { createdAt: "ASC" },
           })
         : Promise.resolve([]),
     ]);
@@ -1602,6 +1804,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             fromStatus: entry.fromStatus,
             toStatus: entry.toStatus,
             note: entry.note,
+            changedByName: entry.changedBy?.displayName ?? null,
             createdAt: entry.createdAt,
           })),
         offer: (() => {
@@ -1637,6 +1840,14 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           .map((entry) => ({
             ...entry,
             interviewerName: entry.interviewer?.displayName ?? null,
+            roundName: entry.roundName,
+            roundNumber: entry.roundNumber,
+            participants: interviewParticipants
+              .filter((participant) => participant.interviewId === entry.id)
+              .map((participant) => ({
+                userId: participant.userId,
+                displayName: participant.user.displayName,
+              })),
             feedback: interviewFeedback
               .filter((feedback) => feedback.interviewId === entry.id)
               .map((feedback) => ({
@@ -1653,6 +1864,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       page,
       limit,
       applicationStages,
+      scorecardCriteria: APPLICATION_SCORECARD_CRITERIA,
     };
   }
 
@@ -1664,62 +1876,61 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, APPLICATION_MANAGERS);
-    const application = await this.applications.findOne({
-      where: { id: applicationId },
-      relations: { job: true },
-    });
-    if (
-      !application ||
-      application.job.organizationId !== context.organization.id
-    )
-      throw new NotFoundException("Application was not found in this company.");
-
-    const scoreEntries = Object.entries(dto.scores ?? {});
-    if (
-      scoreEntries.length < 1 ||
-      scoreEntries.length > 10 ||
-      scoreEntries.some(
-        ([criterion, score]) =>
-          !criterion.trim() ||
-          criterion.length > 80 ||
-          !Number.isInteger(score) ||
-          score < 1 ||
-          score > 5,
-      )
-    )
+    const scores = normalizeScorecardScores(dto.scores ?? {});
+    if (!scores)
       throw new BadRequestException(
-        "Provide 1 to 10 score criteria with integer ratings from 1 to 5.",
+        `Provide a 1 to 5 rating for each scorecard criterion: ${APPLICATION_SCORECARD_CRITERIA.join(", ")}.`,
       );
 
-    const existing = await this.scorecards.findOneBy({
-      organizationId: context.organization.id,
-      applicationId,
-      reviewerUserId: user.id,
-    });
-    const scorecard = this.scorecards.create({
-      ...(existing ?? {}),
-      organizationId: context.organization.id,
-      applicationId,
-      reviewerUserId: user.id,
-      scores: Object.fromEntries(
-        scoreEntries.map(([criterion, score]) => [criterion.trim(), score]),
-      ),
-      recommendation: dto.recommendation,
-      notes: dto.notes?.trim() || null,
-    });
-    const saved = await this.scorecards.save(scorecard);
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.application_scorecard_saved",
-      targetType: "application",
-      targetId: applicationId,
-      details: {
+    return this.dataSource.transaction(async (manager) => {
+      const application = await manager
+        .getRepository(CandidateApplication)
+        .createQueryBuilder("application")
+        .innerJoin("application.job", "job")
+        .where("application.id = :applicationId", { applicationId })
+        .andWhere("job.organizationId = :organizationId", {
+          organizationId: context.organization.id,
+        })
+        .setLock("pessimistic_write")
+        .getOne();
+      if (!application)
+        throw new NotFoundException(
+          "Application was not found in this company.",
+        );
+
+      const scorecards = manager.getRepository(EmployerApplicationScorecard);
+      const existing = await scorecards.findOneBy({
         organizationId: context.organization.id,
-        scorecardId: saved.id,
-        criteriaCount: scoreEntries.length,
-      },
+        applicationId,
+        reviewerUserId: user.id,
+      });
+      const scorecard = await scorecards.save(
+        scorecards.create({
+          ...(existing ?? {}),
+          organizationId: context.organization.id,
+          applicationId,
+          reviewerUserId: user.id,
+          scores,
+          recommendation: dto.recommendation,
+          notes: dto.notes?.trim() || null,
+        }),
+      );
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.application_scorecard_saved",
+          targetType: "application",
+          targetId: applicationId,
+          details: {
+            organizationId: context.organization.id,
+            scorecardId: scorecard.id,
+            criteriaCount: APPLICATION_SCORECARD_CRITERIA.length,
+          },
+        },
+        manager,
+      );
+      return scorecard;
     });
-    return saved;
   }
 
   async searchCandidates(
@@ -1731,7 +1942,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, APPLICATION_MANAGERS);
-    const page = Math.min(1_000_000, Math.max(1, requestedPage));
+    const page = Math.min(1_000, Math.max(1, requestedPage));
     const limit = Math.min(50, Math.max(1, requestedLimit));
     if (typeof query !== "string") {
       throw new BadRequestException("Candidate search must be text.");
@@ -1858,6 +2069,296 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         used: resumeCreditsUsed,
         remaining: Math.max(0, entitlements.resumeCredits - resumeCreditsUsed),
       },
+    };
+  }
+
+  async matchCandidatesToJob(
+    user: AuthenticatedUser,
+    jobId: number,
+    requestedPage = 1,
+    requestedLimit = 20,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    const job = await this.jobs.findOneBy({
+      id: jobId,
+      organizationId: context.organization.id,
+    });
+    if (!job) throw new NotFoundException("Job listing was not found.");
+    if (
+      !job.isActive ||
+      (job.applicationDeadline &&
+        job.applicationDeadline < currentJobDeadlineDate())
+    ) {
+      throw new BadRequestException(
+        "Candidate matching is only available for current published jobs.",
+      );
+    }
+
+    const page = Math.max(1, Math.min(1_000, requestedPage));
+    const limit = Math.max(1, Math.min(50, requestedLimit));
+    const skillGap = analyzeSkillGap(
+      [],
+      job.skills ?? [],
+      job.preferredSkills ?? [],
+    );
+    const requiredSkills = skillGap.requiredSkills.slice(0, 30);
+    const preferredSkills = skillGap.preferredSkills.slice(0, 30);
+    const parameters: Record<string, string | string[]> = {};
+    const skillFactors = (
+      skills: string[],
+      weight: number,
+      parameterPrefix: string,
+    ) =>
+      skills.map((skill, index) => {
+        const parameter = `${parameterPrefix}${index}`;
+        parameters[parameter] = skillMatchVariants(skill);
+        return `CASE WHEN EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(profile.skills::jsonb) AS candidate_skill(value)
+        WHERE lower(btrim(candidate_skill.value)) IN (:...${parameter})
+      ) THEN ${weight} ELSE 0 END`;
+      });
+    const factors = [
+      ...skillFactors(requiredSkills, 3, "requiredSkill"),
+      ...skillFactors(preferredSkills, 1, "preferredSkill"),
+    ];
+    parameters.jobTitle = job.title;
+    factors.push(`CASE WHEN EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(profile.desired_job_titles) AS desired_title(value)
+      WHERE lower(desired_title.value) = lower(:jobTitle)
+    ) OR EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(profile.experience) AS candidate_experience(value)
+      WHERE lower(candidate_experience.value ->> 'title') = lower(:jobTitle)
+    ) OR lower(profile.headline) LIKE lower(:jobTitlePattern)
+      THEN 2 ELSE 0 END`);
+    parameters.jobTitlePattern = `%${job.title.replace(/[\\%_]/g, "\\$&")}%`;
+    const scoreExpression = `(${factors.join(" + ")})`;
+    const query = this.candidateProfiles
+      .createQueryBuilder("profile")
+      .innerJoin("profile.user", "candidate")
+      .select([
+        "profile.userId",
+        "profile.headline",
+        "profile.location",
+        "profile.skills",
+        "profile.desiredJobTitles",
+        "profile.experience",
+        "candidate.id",
+        "candidate.displayName",
+      ])
+      .where("profile.profileVisibility = :visibility", {
+        visibility: "recruiters",
+      })
+      .andWhere("candidate.role = :role AND candidate.isActive = true", {
+        role: UserRole.CANDIDATE,
+      })
+      .andWhere(`${scoreExpression} > 0`, parameters)
+      .addSelect(scoreExpression, "matchScore");
+    const total = await query.getCount();
+    const { entities } = await query
+      .orderBy("matchScore", "DESC")
+      .addOrderBy("profile.updatedAt", "DESC")
+      .addOrderBy("profile.userId", "ASC")
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getRawAndEntities();
+
+    const reviews = entities.length
+      ? await this.candidateMatchReviews.find({
+          where: {
+            organizationId: context.organization.id,
+            jobId: job.id,
+            candidateUserId: In(entities.map(({ userId }) => userId)),
+          },
+        })
+      : [];
+    const reviewsByCandidateId = new Map(
+      reviews.map((review) => [review.candidateUserId, review]),
+    );
+
+    await this.auditService.record({
+      actorUserId: user.id,
+      action: "employer.job_candidate_matches_viewed",
+      targetType: "job",
+      targetId: job.id,
+      details: {
+        organizationId: context.organization.id,
+        page,
+        resultCount: entities.length,
+        total,
+        reviewRequired: true,
+        source: "local-rules-v1",
+      },
+    });
+    return {
+      items: entities.map((profile) => {
+        const skills = this.parseCandidateSkills(profile.skills);
+        const candidateSkillGap = analyzeSkillGap(
+          skills,
+          requiredSkills,
+          preferredSkills,
+        );
+        const factors: string[] = [];
+        if (candidateSkillGap.matchedSkills.length) {
+          factors.push(
+            `${candidateSkillGap.matchedSkills.length} required job skill(s) match the candidate profile`,
+          );
+        }
+        if (candidateSkillGap.matchedPreferredSkills.length) {
+          factors.push(
+            `${candidateSkillGap.matchedPreferredSkills.length} preferred job skill(s) match the candidate profile`,
+          );
+        }
+        if (
+          profile.desiredJobTitles.some(
+            (title) =>
+              title.toLocaleLowerCase() === job.title.toLocaleLowerCase(),
+          )
+        ) {
+          factors.push("Candidate has listed this role as a job preference");
+        }
+        if (
+          profile.experience.some(
+            (entry) =>
+              entry.title.toLocaleLowerCase() === job.title.toLocaleLowerCase(),
+          )
+        ) {
+          factors.push("A profile experience title matches this role");
+        }
+        if (
+          profile.headline
+            .toLocaleLowerCase()
+            .includes(job.title.toLocaleLowerCase())
+        ) {
+          factors.push("Candidate headline mentions this role");
+        }
+        return {
+          candidateId: profile.userId,
+          displayName: profile.user.displayName,
+          headline: profile.headline,
+          location: profile.location,
+          relevanceFactors: factors,
+          skillGap: candidateSkillGap,
+          humanReview: reviewsByCandidateId.get(profile.userId)
+            ? {
+                decision: reviewsByCandidateId.get(profile.userId)!.decision,
+                reason: reviewsByCandidateId.get(profile.userId)!.reason,
+                updatedAt: reviewsByCandidateId.get(profile.userId)!.updatedAt,
+              }
+            : null,
+        };
+      }),
+      total,
+      page,
+      limit,
+      notice:
+        "Local rules-only ranking: three points per distinct required-skill match, one per preferred-skill match, and two points for a role signal (listed preference, experience title, or headline). Aliases are normalized. It does not rank by location, education, experience duration, or private resume text. Only recruiter-visible profiles are included. Review candidates individually; do not use this ranking to automatically reject applicants.",
+    };
+  }
+
+  async saveCandidateMatchReview(
+    user: AuthenticatedUser,
+    jobId: number,
+    dto: EmployerCandidateMatchReviewDto,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    const [job, candidateUser, candidateProfile] = await Promise.all([
+      this.jobs.findOneBy({
+        id: jobId,
+        organizationId: context.organization.id,
+      }),
+      this.users.findOneBy({
+        id: dto.candidateUserId,
+        role: UserRole.CANDIDATE,
+        isActive: true,
+      }),
+      this.candidateProfiles.findOneBy({
+        userId: dto.candidateUserId,
+        profileVisibility: "recruiters",
+      }),
+    ]);
+    if (
+      !job ||
+      !job.isActive ||
+      (job.applicationDeadline &&
+        job.applicationDeadline < currentJobDeadlineDate())
+    ) {
+      throw new BadRequestException(
+        "Candidate reviews are only available for current published jobs.",
+      );
+    }
+    if (!candidateUser || !candidateProfile) {
+      throw new NotFoundException(
+        "This recruiter-visible candidate profile is no longer available.",
+      );
+    }
+
+    const skills = this.parseCandidateSkills(candidateProfile.skills);
+    const skillGap = analyzeSkillGap(
+      skills,
+      job.skills ?? [],
+      job.preferredSkills ?? [],
+    );
+    const normalizedTitle = job.title.toLocaleLowerCase();
+    const hasRoleSignal =
+      candidateProfile.desiredJobTitles.some(
+        (title) => title.toLocaleLowerCase() === normalizedTitle,
+      ) ||
+      candidateProfile.experience.some(
+        (entry) => entry.title.toLocaleLowerCase() === normalizedTitle,
+      ) ||
+      candidateProfile.headline.toLocaleLowerCase().includes(normalizedTitle);
+    if (
+      !skillGap.matchedSkills.length &&
+      !skillGap.matchedPreferredSkills.length &&
+      !hasRoleSignal
+    ) {
+      throw new BadRequestException(
+        "Only candidates returned by the current match signals can be reviewed here.",
+      );
+    }
+
+    const reason = dto.reason.trim();
+    if (reason.length < 2) {
+      throw new BadRequestException(
+        "Add a brief job-related reason before saving this review.",
+      );
+    }
+    const saved = await this.candidateMatchReviews.upsert(
+      {
+        organizationId: context.organization.id,
+        jobId: job.id,
+        candidateUserId: candidateUser.id,
+        reviewerUserId: user.id,
+        decision: dto.decision,
+        reason,
+        algorithm: "local-rules-v1",
+      },
+      ["organizationId", "jobId", "candidateUserId"],
+    );
+    await this.auditService.record({
+      actorUserId: user.id,
+      action: "employer.candidate_match_review_saved",
+      targetType: "job",
+      targetId: job.id,
+      details: {
+        organizationId: context.organization.id,
+        candidateUserId: candidateUser.id,
+        decision: dto.decision,
+        algorithm: "local-rules-v1",
+      },
+    });
+    return {
+      saved: true,
+      message:
+        "Human review saved. This note does not change the candidate’s application status or automatically reject them.",
+      reviewId: saved.identifiers[0]?.id ?? null,
     };
   }
 
@@ -2119,12 +2620,27 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   }
 
   private parseCandidateSkills(value: string): string[] {
-    const parsed: unknown = JSON.parse(value || "[]");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value || "[]");
+    } catch (error) {
+      this.logger.error(
+        "Stored candidate skills contain invalid JSON",
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw new InternalServerErrorException(
+        "Candidate skills could not be read. Contact support if this continues.",
+        { cause: error },
+      );
+    }
     if (
       !Array.isArray(parsed) ||
       parsed.some((skill) => typeof skill !== "string")
     ) {
-      throw new Error("Stored candidate skills have an invalid format");
+      this.logger.error("Stored candidate skills have an invalid format");
+      throw new InternalServerErrorException(
+        "Candidate skills could not be read. Contact support if this continues.",
+      );
     }
     return parsed;
   }
@@ -2165,60 +2681,87 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, APPLICATION_MANAGERS);
-    const application = await this.applications
-      .createQueryBuilder("application")
-      .innerJoinAndSelect("application.job", "job")
-      .leftJoinAndSelect("application.assignedTo", "assignee")
-      .where("application.id = :applicationId", { applicationId })
-      .andWhere("job.organizationId = :organizationId", {
-        organizationId: context.organization.id,
-      })
-      .getOne();
-    if (!application) {
-      throw new NotFoundException("Application was not found");
-    }
-
-    let assigneeName: string | null = null;
-    if (assigneeUserId !== null) {
-      const membership = await this.members.findOne({
-        where: {
+    return this.dataSource.transaction(async (manager) => {
+      const application = await manager
+        .getRepository(CandidateApplication)
+        .createQueryBuilder("application")
+        .innerJoinAndSelect("application.job", "job")
+        .where("application.id = :applicationId", { applicationId })
+        .andWhere("job.organizationId = :organizationId", {
           organizationId: context.organization.id,
-          userId: assigneeUserId,
-          status: "active",
-        },
-        relations: { user: true },
-      });
-      if (
-        !membership ||
-        !APPLICATION_MANAGERS.includes(membership.role) ||
-        !membership.user?.isActive
-      ) {
-        throw new BadRequestException(
-          "Choose an active hiring-team member in this company.",
+        })
+        .setLock("pessimistic_write")
+        .getOne();
+      if (!application)
+        throw new NotFoundException("Application was not found");
+
+      let assigneeName: string | null = null;
+      if (assigneeUserId !== null) {
+        const membership = await manager
+          .getRepository(EmployerOrganizationMember)
+          .findOne({
+            where: {
+              organizationId: context.organization.id,
+              userId: assigneeUserId,
+              status: "active",
+            },
+            relations: { user: true },
+          });
+        if (
+          !membership ||
+          !APPLICATION_MANAGERS.includes(membership.role) ||
+          !membership.user?.isActive
+        ) {
+          throw new BadRequestException(
+            "Choose an active hiring-team member in this company.",
+          );
+        }
+        assigneeName = membership.user.displayName;
+      }
+
+      const previousAssigneeUserId = application.assignedToUserId;
+      if (previousAssigneeUserId === assigneeUserId) {
+        return {
+          applicationId: application.id,
+          assigneeUserId,
+          assigneeName,
+        };
+      }
+      application.assignedToUserId = assigneeUserId;
+      await manager.getRepository(CandidateApplication).save(application);
+      if (assigneeUserId !== null) {
+        const notifications = manager.getRepository(UserNotification);
+        await notifications.save(
+          notifications.create({
+            userId: assigneeUserId,
+            type: "application_assigned",
+            title: "Candidate assigned to you",
+            message: `You are now responsible for ${application.job.title}.`,
+            link: "/#dashboard/applicants",
+            readAt: null,
+          }),
         );
       }
-      assigneeName = membership.user.displayName;
-    }
-
-    const previousAssigneeUserId = application.assignedToUserId;
-    application.assignedToUserId = assigneeUserId;
-    await this.applications.save(application);
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.application_assigned",
-      targetType: "application",
-      targetId: application.id,
-      details: {
-        organizationId: context.organization.id,
-        previousAssigneeUserId,
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.application_assigned",
+          targetType: "application",
+          targetId: application.id,
+          details: {
+            organizationId: context.organization.id,
+            previousAssigneeUserId,
+            assigneeUserId,
+          },
+        },
+        manager,
+      );
+      return {
+        applicationId: application.id,
         assigneeUserId,
-      },
+        assigneeName,
+      };
     });
-    return {
-      applicationId: application.id,
-      assigneeUserId,
-      assigneeName,
-    };
   }
 
   async createApplicationOffer(
@@ -2620,23 +3163,40 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException("Choose an interview time in the future.");
     }
     const interviewerUserId = dto.interviewerUserId ?? user.id;
-    const interviewer = await this.members.findOne({
+    const roundName = dto.roundName?.trim() || "Interview";
+    const roundNumber = dto.roundNumber ?? 1;
+    const participantUserIds = [
+      ...new Set([interviewerUserId, ...(dto.participantUserIds ?? [])]),
+    ];
+    if (participantUserIds.length > 20) {
+      throw new BadRequestException(
+        "An interview can have no more than 20 panel participants.",
+      );
+    }
+    const participantMembers = await this.members.find({
       where: {
         organizationId: context.organization.id,
-        userId: interviewerUserId,
+        userId: In(participantUserIds),
         status: "active",
       },
       relations: { user: true },
     });
     if (
-      !interviewer ||
-      !interviewer.user?.isActive ||
-      !APPLICATION_MANAGERS.includes(interviewer.role)
+      participantMembers.length !== participantUserIds.length ||
+      participantMembers.some(
+        (member) =>
+          !member.user?.isActive || !APPLICATION_MANAGERS.includes(member.role),
+      )
     ) {
       throw new BadRequestException(
-        "Choose an active hiring-team member as the interviewer.",
+        "Choose active hiring-team members as interview participants.",
       );
     }
+    const interviewer = participantMembers.find(
+      (member) => member.userId === interviewerUserId,
+    )!;
+    if (!roundName)
+      throw new BadRequestException("Enter a name for this interview round.");
     const { application, interview } = await this.dataSource.transaction(
       async (manager) => {
         const application = await manager
@@ -2665,12 +3225,12 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           );
         await manager.query(
           "SELECT id FROM users WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE",
-          [[application.userId, interviewerUserId]],
+          [[application.userId, ...participantUserIds]],
         );
         await this.assertNoInterviewConflict(
           manager,
           application.userId,
-          interviewerUserId,
+          participantUserIds,
           startsAt,
           dto.durationMinutes ?? 30,
         );
@@ -2680,13 +3240,40 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           scheduledByUserId: user.id,
           interviewerUserId,
           startsAt,
+          roundName,
+          roundNumber,
           durationMinutes: dto.durationMinutes ?? 30,
           location: dto.location?.trim() || null,
           meetingUrl: dto.meetingUrl?.trim() || null,
           notes: dto.notes?.trim() || null,
           status: "scheduled",
         });
-        if (["submitted", "in_review"].includes(application.status)) {
+        await manager.getRepository(EmployerInterviewParticipant).save(
+          participantUserIds.map((userId) => ({
+            interviewId: interview.id,
+            userId,
+          })),
+        );
+        const participantNotifications =
+          manager.getRepository(UserNotification);
+        const participantRecipients = participantUserIds.filter(
+          (participantUserId) => participantUserId !== user.id,
+        );
+        if (participantRecipients.length) {
+          await participantNotifications.save(
+            participantRecipients.map((participantUserId) =>
+              participantNotifications.create({
+                userId: participantUserId,
+                type: "interview_panel_assigned",
+                title: "You were added to an interview panel",
+                message: `${roundName} for ${application.job.title} was scheduled.`,
+                link: "/#dashboard/interviews",
+                readAt: null,
+              }),
+            ),
+          );
+        }
+        if (application.status !== "interview") {
           const previousStatus = application.status;
           application.status = "interview";
           await manager.getRepository(CandidateApplication).save(application);
@@ -2708,7 +3295,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         description: `Interview for ${application.job.title} at ${context.organization.name}.`,
         attendeeEmails: [
           application.user.email,
-          interviewer.user.email,
+          ...participantMembers.map((member) => member.user?.email),
         ].filter((email): email is string => Boolean(email)),
         startsAt,
         durationMinutes: dto.durationMinutes ?? 30,
@@ -2769,7 +3356,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         "interview_scheduled",
         "Interview scheduled",
         `An interview was scheduled for ${application.job.title}. Your application is now in the Interview stage.`,
-        "/#dashboard/applications",
+        "/#dashboard/interviews",
       );
     } catch (error) {
       inAppNotificationStatus = "failed";
@@ -2790,8 +3377,11 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           organizationId: context.organization.id,
           applicationId,
           startsAt: startsAt.toISOString(),
+          roundName,
+          roundNumber,
           durationMinutes: interview.durationMinutes,
           interviewerUserId,
+          participantUserIds: participantUserIds.join(","),
           notificationStatus,
           inAppNotificationStatus,
           googleCalendarStatus,
@@ -2807,6 +3397,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     }
     return {
       ...interview,
+      participants: participantMembers.map((member) => ({
+        userId: member.userId,
+        displayName: member.user!.displayName,
+      })),
       notificationStatus,
       inAppNotificationStatus,
       auditStatus,
@@ -2827,7 +3421,9 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     });
     if (!interview) throw new NotFoundException("Interview was not found");
     if (interview.status !== "scheduled")
-      throw new ConflictException("Only scheduled interviews can be cancelled.");
+      throw new ConflictException(
+        "Only scheduled interviews can be cancelled.",
+      );
     interview.status = "cancelled";
     const saved = await this.interviews.save(interview);
     let calendarStatus: "deleted" | "disabled" | "failed" = "disabled";
@@ -2947,25 +3543,47 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException("Only scheduled interviews can be changed.");
     const interviewerUserId =
       dto.interviewerUserId ?? interview.interviewerUserId;
-    const interviewer = interviewerUserId
-      ? await this.members.findOne({
+    const existingParticipantRows = await this.interviewParticipants.find({
+      where: { interviewId },
+    });
+    const participantUserIds = [
+      ...new Set([
+        ...(interviewerUserId ? [interviewerUserId] : []),
+        ...(dto.participantUserIds ??
+          existingParticipantRows.map((row) => row.userId)),
+      ]),
+    ];
+    if (participantUserIds.length > 20)
+      throw new BadRequestException(
+        "An interview can have no more than 20 panel participants.",
+      );
+    const participantMembers = participantUserIds.length
+      ? await this.members.find({
           where: {
             organizationId: context.organization.id,
-            userId: interviewerUserId,
+            userId: In(participantUserIds),
             status: "active",
           },
           relations: { user: true },
         })
-      : null;
+      : [];
     if (
-      interviewerUserId &&
-      (!interviewer ||
-        !interviewer.user?.isActive ||
-        !APPLICATION_MANAGERS.includes(interviewer.role))
+      participantMembers.length !== participantUserIds.length ||
+      participantMembers.some(
+        (member) =>
+          !member.user?.isActive || !APPLICATION_MANAGERS.includes(member.role),
+      )
     )
       throw new BadRequestException(
-        "Choose an active hiring-team member as the interviewer.",
+        "Choose active hiring-team members as interview participants.",
       );
+    const interviewer = participantMembers.find(
+      (member) => member.userId === interviewerUserId,
+    );
+    const roundName =
+      dto.roundName?.trim() || interview.roundName || "Interview";
+    if (!roundName)
+      throw new BadRequestException("Enter a name for this interview round.");
     const durationMinutes = dto.durationMinutes ?? interview.durationMinutes;
     const saved = await this.dataSource.transaction(async (manager) => {
       const current = await manager.getRepository(EmployerInterview).findOne({
@@ -2974,11 +3592,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       });
       if (!current) throw new NotFoundException("Interview was not found.");
       if (current.status !== "scheduled")
-        throw new ConflictException("Only scheduled interviews can be changed.");
-      const userIds = [
-        interview.application.userId,
-        ...(interviewerUserId ? [interviewerUserId] : []),
-      ];
+        throw new ConflictException(
+          "Only scheduled interviews can be changed.",
+        );
+      const userIds = [interview.application.userId, ...participantUserIds];
       await manager.query(
         "SELECT id FROM users WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE",
         [userIds],
@@ -2986,7 +3603,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       await this.assertNoInterviewConflict(
         manager,
         interview.application.userId,
-        interviewerUserId,
+        participantUserIds,
         startsAt,
         durationMinutes,
         interviewId,
@@ -2994,6 +3611,8 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       current.startsAt = startsAt;
       current.durationMinutes = durationMinutes;
       current.interviewerUserId = interviewerUserId;
+      current.roundName = roundName;
+      current.roundNumber = dto.roundNumber ?? current.roundNumber;
       if (dto.location !== undefined)
         current.location = dto.location.trim() || null;
       if (dto.meetingUrl !== undefined)
@@ -3001,7 +3620,37 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       current.candidateResponse = "pending";
       current.candidateResponseNote = null;
       current.candidateResponseAt = null;
-      return manager.getRepository(EmployerInterview).save(current);
+      const savedInterview = await manager
+        .getRepository(EmployerInterview)
+        .save(current);
+      const participantsRepository = manager.getRepository(
+        EmployerInterviewParticipant,
+      );
+      await participantsRepository.delete({ interviewId });
+      if (participantUserIds.length) {
+        await participantsRepository.save(
+          participantUserIds.map((userId) => ({ interviewId, userId })),
+        );
+      }
+      const notifications = manager.getRepository(UserNotification);
+      const participantRecipients = participantUserIds.filter(
+        (participantUserId) => participantUserId !== user.id,
+      );
+      if (participantRecipients.length) {
+        await notifications.save(
+          participantRecipients.map((participantUserId) =>
+            notifications.create({
+              userId: participantUserId,
+              type: "interview_panel_updated",
+              title: "Interview panel updated",
+              message: `${current.roundName} for ${interview.application.job.title} was rescheduled or updated.`,
+              link: "/#dashboard/interviews",
+              readAt: null,
+            }),
+          ),
+        );
+      }
+      return savedInterview;
     });
 
     let calendarStatus: "updated" | "disabled" | "failed" = "disabled";
@@ -3012,8 +3661,8 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         durationMinutes,
         [
           interview.application.user.email,
-          ...(interviewer?.user?.email ? [interviewer.user.email] : []),
-        ],
+          ...participantMembers.map((member) => member.user?.email),
+        ].filter((email): email is string => Boolean(email)),
       );
     }
     let notificationStatus: "queued" | "disabled" | "failed" = "disabled";
@@ -3032,7 +3681,9 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             organizationName: context.organization.name,
             jobTitle: interview.application.job.title,
             startsAt: `${startsAt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST`,
-            meetingUrl: saved.meetingUrl ? ` Join here: ${saved.meetingUrl}` : "",
+            meetingUrl: saved.meetingUrl
+              ? ` Join here: ${saved.meetingUrl}`
+              : "",
             location: saved.location ? ` Location: ${saved.location}` : "",
           },
           {
@@ -3074,7 +3725,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         details: {
           organizationId: context.organization.id,
           startsAt: startsAt.toISOString(),
+          roundName,
+          roundNumber: saved.roundNumber,
           interviewerUserId,
+          participantUserIds: participantUserIds.join(","),
           notificationStatus,
           calendarStatus,
         },
@@ -3086,7 +3740,15 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         }`,
       );
     }
-    return { ...saved, notificationStatus, calendarStatus };
+    return {
+      ...saved,
+      participants: participantMembers.map((member) => ({
+        userId: member.userId,
+        displayName: member.user!.displayName,
+      })),
+      notificationStatus,
+      calendarStatus,
+    };
   }
 
   async completeInterview(
@@ -3096,27 +3758,35 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, APPLICATION_MANAGERS);
-    const interview = await this.interviews.findOneBy({
-      id: interviewId,
-      organizationId: context.organization.id,
-    });
-    if (!interview) throw new NotFoundException("Interview was not found.");
-    if (interview.status !== "scheduled")
-      throw new ConflictException("Only scheduled interviews can be completed.");
-    if (interview.startsAt > new Date())
-      throw new BadRequestException(
-        "An interview cannot be completed before its scheduled start time.",
+    return this.dataSource.transaction(async (manager) => {
+      const interviews = manager.getRepository(EmployerInterview);
+      const interview = await interviews.findOne({
+        where: { id: interviewId, organizationId: context.organization.id },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!interview) throw new NotFoundException("Interview was not found.");
+      if (interview.status !== "scheduled")
+        throw new ConflictException(
+          "Only scheduled interviews can be completed.",
+        );
+      if (interview.startsAt > new Date())
+        throw new BadRequestException(
+          "An interview cannot be completed before its scheduled start time.",
+        );
+      interview.status = "completed";
+      const saved = await interviews.save(interview);
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.interview_completed",
+          targetType: "interview",
+          targetId: saved.id,
+          details: { organizationId: context.organization.id },
+        },
+        manager,
       );
-    interview.status = "completed";
-    const saved = await this.interviews.save(interview);
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.interview_completed",
-      targetType: "interview",
-      targetId: saved.id,
-      details: { organizationId: context.organization.id },
+      return saved;
     });
-    return saved;
   }
 
   async saveInterviewFeedback(
@@ -3127,65 +3797,70 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, APPLICATION_MANAGERS);
-    const interview = await this.interviews.findOneBy({
-      id: interviewId,
-      organizationId: context.organization.id,
-    });
-    if (!interview) throw new NotFoundException("Interview was not found.");
-    if (interview.status !== "completed")
-      throw new ConflictException(
-        "Evaluator feedback can be saved after the interview is completed.",
-      );
-    if (
-      interview.interviewerUserId &&
-      interview.interviewerUserId !== user.id &&
-      ![OrganizationMemberRole.OWNER, OrganizationMemberRole.ADMIN].includes(
-        context.membership.role,
-      )
-    )
-      throw new ForbiddenException(
-        "Only the assigned interviewer or a company admin can submit this feedback.",
-      );
-    const scoreEntries = Object.entries(dto.scores ?? {});
-    if (
-      scoreEntries.length < 1 ||
-      scoreEntries.length > 10 ||
-      scoreEntries.some(
-        ([criterion, score]) =>
-          !criterion.trim() ||
-          criterion.length > 80 ||
-          !Number.isInteger(score) ||
-          score < 1 ||
-          score > 5,
-      )
-    )
+    const scores = normalizeScorecardScores(dto.scores ?? {});
+    if (!scores)
       throw new BadRequestException(
-        "Provide 1 to 10 score criteria with integer ratings from 1 to 5.",
+        `Provide a 1 to 5 rating for each scorecard criterion: ${APPLICATION_SCORECARD_CRITERIA.join(", ")}.`,
       );
-    const existing = await this.interviewFeedback.findOneBy({
-      interviewId,
-      reviewerUserId: user.id,
+    return this.dataSource.transaction(async (manager) => {
+      const interview = await manager.getRepository(EmployerInterview).findOne({
+        where: { id: interviewId, organizationId: context.organization.id },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!interview) throw new NotFoundException("Interview was not found.");
+      if (interview.status !== "completed")
+        throw new ConflictException(
+          "Evaluator feedback can be saved after the interview is completed.",
+        );
+      const participants = await manager
+        .getRepository(EmployerInterviewParticipant)
+        .find({ where: { interviewId } });
+      const isParticipant =
+        interview.interviewerUserId === user.id ||
+        participants.some((participant) => participant.userId === user.id);
+      if (
+        !isParticipant &&
+        ![OrganizationMemberRole.OWNER, OrganizationMemberRole.ADMIN].includes(
+          context.membership.role,
+        )
+      )
+        throw new ForbiddenException(
+          "Only an assigned interview participant or a company admin can submit this feedback.",
+        );
+
+      const feedbackRepository = manager.getRepository(
+        EmployerInterviewFeedback,
+      );
+      const existing = await feedbackRepository.findOneBy({
+        interviewId,
+        reviewerUserId: user.id,
+      });
+      const saved = await feedbackRepository.save(
+        feedbackRepository.create({
+          ...(existing ?? {}),
+          interviewId,
+          organizationId: context.organization.id,
+          reviewerUserId: user.id,
+          scores,
+          recommendation: dto.recommendation,
+          notes: dto.notes?.trim() || null,
+        }),
+      );
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.interview_feedback_saved",
+          targetType: "interview",
+          targetId: interviewId,
+          details: {
+            organizationId: context.organization.id,
+            feedbackId: saved.id,
+          },
+        },
+        manager,
+      );
+      return saved;
     });
-    const feedback = this.interviewFeedback.create({
-      ...(existing ?? {}),
-      interviewId,
-      organizationId: context.organization.id,
-      reviewerUserId: user.id,
-      scores: Object.fromEntries(
-        scoreEntries.map(([criterion, score]) => [criterion.trim(), score]),
-      ),
-      recommendation: dto.recommendation,
-      notes: dto.notes?.trim() || null,
-    });
-    const saved = await this.interviewFeedback.save(feedback);
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.interview_feedback_saved",
-      targetType: "interview",
-      targetId: interviewId,
-      details: { organizationId: context.organization.id, feedbackId: saved.id },
-    });
-    return saved;
   }
 
   async listInterviews(
@@ -3194,7 +3869,11 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     limit = 25,
     organizationId?: number,
   ) {
-    const { organization } = await this.getContext(user.id, organizationId);
+    const { organization, membership } = await this.getContext(
+      user.id,
+      organizationId,
+    );
+    this.requireRole(membership, APPLICATION_MANAGERS);
     const safePage = Math.max(1, page);
     const safeLimit = Math.min(100, Math.max(1, limit));
     const [items, total] = await this.interviews.findAndCount({
@@ -3207,6 +3886,13 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       skip: (safePage - 1) * safeLimit,
       take: safeLimit,
     });
+    const participants = items.length
+      ? await this.interviewParticipants.find({
+          where: items.map((interview) => ({ interviewId: interview.id })),
+          relations: { user: true },
+          order: { createdAt: "ASC" },
+        })
+      : [];
     return {
       items: items.map((interview) => ({
         ...interview,
@@ -3214,6 +3900,12 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         candidateEmail: interview.application.user.email,
         jobTitle: interview.application.job.title,
         interviewerName: interview.interviewer?.displayName ?? null,
+        participants: participants
+          .filter((participant) => participant.interviewId === interview.id)
+          .map((participant) => ({
+            userId: participant.userId,
+            displayName: participant.user.displayName,
+          })),
       })),
       total,
       page: safePage,
@@ -3250,7 +3942,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   private async assertNoInterviewConflict(
     manager: EntityManager,
     candidateUserId: number,
-    interviewerUserId: number | null,
+    participantUserIds: number[],
     startsAt: Date,
     durationMinutes: number,
     excludedInterviewId?: number,
@@ -3263,15 +3955,23 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
        WHERE interview.status = 'scheduled'
          AND interview.starts_at < $1::timestamptz + ($2 * INTERVAL '1 minute')
          AND interview.starts_at + (interview.duration_minutes * INTERVAL '1 minute') > $1::timestamptz
-         AND (application.user_id = $3
-              OR ($4::integer IS NOT NULL AND interview.interviewer_user_id = $4))
+         AND (
+           application.user_id = $3
+           OR interview.interviewer_user_id = ANY($4::integer[])
+           OR EXISTS (
+             SELECT 1
+             FROM employer_interview_participants participant
+             WHERE participant.interview_id = interview.id
+               AND participant.user_id = ANY($4::integer[])
+           )
+         )
          AND ($5::integer IS NULL OR interview.id <> $5)
        LIMIT 1`,
       [
         startsAt,
         durationMinutes,
         candidateUserId,
-        interviewerUserId,
+        participantUserIds,
         excludedInterviewId ?? null,
       ],
     )) as Array<{ id: number }>;
@@ -3828,40 +4528,42 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       OrganizationMemberRole.BILLING,
     ]);
     const changedFields = Object.keys(dto);
-    const billingProfile = await this.dataSource.transaction(async (manager) => {
-      const organizations = manager.getRepository(EmployerOrganization);
-      const organization = await organizations.findOne({
-        where: { id: context.organization.id },
-        lock: { mode: "pessimistic_write" },
-      });
-      if (!organization)
-        throw new NotFoundException("Company workspace was not found.");
-      if (dto.legalName !== undefined)
-        organization.billingLegalName = dto.legalName?.trim() || null;
-      if (dto.email !== undefined)
-        organization.billingEmail = dto.email?.trim().toLowerCase() || null;
-      if (dto.taxId !== undefined)
-        organization.billingTaxId = dto.taxId?.trim().toUpperCase() || null;
-      if (dto.address !== undefined)
-        organization.billingAddress = dto.address?.trim() || null;
-      await organizations.save(organization);
-      await this.auditService.record(
-        {
-          actorUserId: user.id,
-          action: "employer.billing_profile_updated",
-          targetType: "employer_organization",
-          targetId: organization.id,
-          details: { changedFields: changedFields.join(",") },
-        },
-        manager,
-      );
-      return {
-        legalName: organization.billingLegalName,
-        email: organization.billingEmail,
-        taxId: organization.billingTaxId,
-        address: organization.billingAddress,
-      };
-    });
+    const billingProfile = await this.dataSource.transaction(
+      async (manager) => {
+        const organizations = manager.getRepository(EmployerOrganization);
+        const organization = await organizations.findOne({
+          where: { id: context.organization.id },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!organization)
+          throw new NotFoundException("Company workspace was not found.");
+        if (dto.legalName !== undefined)
+          organization.billingLegalName = dto.legalName?.trim() || null;
+        if (dto.email !== undefined)
+          organization.billingEmail = dto.email?.trim().toLowerCase() || null;
+        if (dto.taxId !== undefined)
+          organization.billingTaxId = dto.taxId?.trim().toUpperCase() || null;
+        if (dto.address !== undefined)
+          organization.billingAddress = dto.address?.trim() || null;
+        await organizations.save(organization);
+        await this.auditService.record(
+          {
+            actorUserId: user.id,
+            action: "employer.billing_profile_updated",
+            targetType: "employer_organization",
+            targetId: organization.id,
+            details: { changedFields: changedFields.join(",") },
+          },
+          manager,
+        );
+        return {
+          legalName: organization.billingLegalName,
+          email: organization.billingEmail,
+          taxId: organization.billingTaxId,
+          address: organization.billingAddress,
+        };
+      },
+    );
     return { billingProfile };
   }
 
@@ -4664,17 +5366,74 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     )) as Array<{ amountPaise: number | string }>;
     const payment = payments[0];
     if (!payment) return { received: true, ignored: true };
-    const inserted = (await manager.query(
-      `INSERT INTO payment_refunds (
-         payment_source, payment_reference, amount_paise, reason,
-         status, provider_refund_id, processed_at
-       )
-       VALUES ('employer', $1, $2, 'Razorpay refund', 'processed', $3, now())
-       ON CONFLICT (provider_refund_id) DO NOTHING
-       RETURNING id`,
-      [refund.payment_id, refund.amount, refund.id],
-    )) as Array<{ id: number }>;
-    if (!inserted.length) return { received: true, duplicate: true };
+    const existingRefunds = (await manager.query(
+      `SELECT id, amount_paise AS "amountPaise", status
+       FROM payment_refunds
+       WHERE payment_source = 'employer'
+         AND payment_reference = $1
+         AND (provider_refund_id = $2 OR provider_receipt = $3)
+       FOR UPDATE`,
+      [refund.payment_id, refund.id, refund.receipt ?? null],
+    )) as Array<{ id: number; amountPaise: number | string; status: string }>;
+    const existingRefund = existingRefunds[0];
+    if (existingRefund && Number(existingRefund.amountPaise) !== refund.amount)
+      throw new BadRequestException(
+        "The Razorpay refund amount does not match the recorded refund request.",
+      );
+    if (existingRefund?.status === "processed")
+      return { received: true, duplicate: true };
+    if (existingRefund) {
+      await manager.query(
+        `UPDATE payment_refunds
+         SET provider_refund_id = $2, status = 'processed',
+             processing_error = NULL, processed_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [existingRefund.id, refund.id],
+      );
+    } else {
+      const inserted = (await manager.query(
+        `INSERT INTO payment_refunds (
+           payment_source, payment_reference, amount_paise, reason,
+           status, provider_refund_id, processed_at
+         )
+         VALUES ('employer', $1, $2, 'Razorpay refund', 'processed', $3, now())
+         ON CONFLICT (provider_refund_id) DO NOTHING
+         RETURNING id`,
+        [refund.payment_id, refund.amount, refund.id],
+      )) as Array<{ id: number }>;
+      if (!inserted.length) return { received: true, duplicate: true };
+      await this.auditService.record(
+        {
+          actorUserId: null,
+          action: "payment.refund_provider_processed",
+          targetType: "payment_refund",
+          targetId: refund.id,
+          details: {
+            paymentSource: "employer",
+            paymentReference: refund.payment_id,
+            amountPaise: refund.amount,
+          },
+        },
+        manager,
+      );
+    }
+    if (existingRefund) {
+      await this.auditService.record(
+        {
+          actorUserId: null,
+          action: "payment.refund_provider_processed",
+          targetType: "payment_refund",
+          targetId: existingRefund.id,
+          details: {
+            paymentSource: "employer",
+            paymentReference: refund.payment_id,
+            providerRefundId: refund.id,
+            amountPaise: refund.amount,
+          },
+        },
+        manager,
+      );
+    }
     const totals = (await manager.query(
       `SELECT COALESCE(SUM(amount_paise), 0)::bigint AS refunded
        FROM payment_refunds
@@ -4837,18 +5596,60 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   }
 
   private normalizeApplicationQuestions(
-    questions: Array<{ id: string; question: string; required: boolean }>,
+    questions: Array<{
+      id: string;
+      question: string;
+      required: boolean;
+      type?: "text" | "yes_no" | "single_choice";
+      options?: string[];
+      eligibilityCheck?: boolean;
+      ineligibleAnswer?: string;
+    }>,
   ) {
     const ids = new Set<string>();
     return questions.map((question) => {
       const id = question.id.trim();
       const prompt = question.question.trim();
+      const type = question.type ?? "text";
+      const options =
+        type === "yes_no"
+          ? ["yes", "no"]
+          : (question.options ?? []).map((option) => option.trim());
+      const eligibilityCheck = question.eligibilityCheck === true;
+      const ineligibleAnswer = question.ineligibleAnswer?.trim() || undefined;
       if (!id || !prompt || ids.has(id))
         throw new BadRequestException(
           "Application question IDs must be unique and prompts cannot be empty.",
         );
+      if (
+        !["text", "yes_no", "single_choice"].includes(type) ||
+        (type === "single_choice" &&
+          (options.length < 2 ||
+            options.length > 10 ||
+            options.some((option) => !option) ||
+            new Set(options.map((option) => option.toLowerCase())).size !==
+              options.length)) ||
+        (type !== "single_choice" && question.options?.length) ||
+        (eligibilityCheck &&
+          (!question.required ||
+            !["yes_no", "single_choice"].includes(type) ||
+            !ineligibleAnswer ||
+            !options.includes(ineligibleAnswer))) ||
+        (!eligibilityCheck && ineligibleAnswer)
+      ) {
+        throw new BadRequestException(
+          "Choose valid question options and an ineligible answer for eligibility checks.",
+        );
+      }
       ids.add(id);
-      return { id, question: prompt, required: question.required };
+      return {
+        id,
+        question: prompt,
+        required: question.required,
+        type,
+        ...(type === "single_choice" ? { options } : {}),
+        ...(eligibilityCheck ? { eligibilityCheck, ineligibleAnswer } : {}),
+      };
     });
   }
 

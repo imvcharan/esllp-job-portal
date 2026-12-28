@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  DefaultValuePipe,
   Delete,
   Get,
   Header,
@@ -13,11 +14,13 @@ import {
   RawBodyRequest,
   Req,
   UseGuards,
+  Query,
 } from "@nestjs/common";
 import { Request } from "express";
 import { Throttle } from "@nestjs/throttler";
 import { AuthenticatedUser } from "../auth/auth.types";
 import { CurrentUser } from "../auth/current-user.decorator";
+import { AdminPermissions } from "../auth/admin-permissions";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
@@ -40,8 +43,11 @@ export class CandidatePremiumController {
 
   @Get()
   @Header("Cache-Control", "private, no-store")
-  summary(@CurrentUser() user: AuthenticatedUser) {
-    return this.premium.candidateSummary(user);
+  summary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+  ) {
+    return this.premium.candidateSummary(user, page);
   }
 
   @Post("checkout")
@@ -50,7 +56,7 @@ export class CandidatePremiumController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateCandidatePremiumCheckoutDto,
   ) {
-    return this.premium.createCheckout(user, dto.productKey);
+    return this.premium.createCheckout(user, dto.productKey, dto.couponCode);
   }
 
   @Post("verify")
@@ -74,7 +80,8 @@ export class CandidatePremiumController {
 
 @Controller("admin/candidate-premium")
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(UserRole.SUPERADMIN)
+@Roles(UserRole.ADMIN, UserRole.SUPERADMIN)
+@AdminPermissions("billing")
 export class AdminCandidatePremiumController {
   constructor(private readonly premium: CandidatePremiumService) {}
 
@@ -113,6 +120,15 @@ export class AdminCandidatePremiumController {
   @Header("Cache-Control", "private, no-store")
   orders() {
     return this.premium.adminOrders();
+  }
+
+  @Get("orders/:id/invoice")
+  @Header("Cache-Control", "private, no-store")
+  invoice(
+    @Param("id", ParseIntPipe) orderId: number,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.premium.adminInvoiceUrl(user, orderId);
   }
 
   @Get("revenue")

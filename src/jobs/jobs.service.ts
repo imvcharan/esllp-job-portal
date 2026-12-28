@@ -14,10 +14,20 @@ import { AuthenticatedUser } from "../auth/auth.types";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Brackets, EntityManager, Repository } from "typeorm";
 import { Job } from "./job.entity";
+import { jobExperienceFilterSql } from "./job-experience-filter";
+import {
+  JOB_SALARY_CURRENCIES,
+  JOB_SALARY_PERIODS,
+} from "./job.constants";
 import { EmployerApprovalStatus, User, UserRole } from "../users/user.entity";
 import { CreateJobDto } from "./dto/create-job.dto";
 import { UpdateJobDto } from "./dto/update-job.dto";
 import { CandidateProfile } from "../users/candidate-profile.entity";
+import {
+  matchesCareerEvidence,
+  matchesRoleTitle,
+} from "../users/candidate-profile-matching";
+import { analyzeSkillGap } from "../intelligence/local-assistance";
 import { EmailDeliveryService } from "../auth/email-delivery.service";
 import {
   EmployerOrganizationMember,
@@ -32,6 +42,10 @@ import {
   jobPublicationError,
   normalizeJobSkills,
 } from "./job.constants";
+import {
+  matchesCandidateLocation,
+  matchSalaryPreference,
+} from "./profile-preferences";
 import { CandidateApplication } from "../users/candidate-application.entity";
 import { CandidateSavedJob } from "../users/candidate-saved-job.entity";
 import { Report, ReportTargetType } from "../reports/report.entity";
@@ -61,6 +75,12 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     string,
     Promise<PublicJobSearchResult>
   >();
+  private readonly publicCompanyQueries = new Map<string, Promise<string[]>>();
+  private publicCompanyCache: {
+    generation: number;
+    expiresAt: number;
+    companies: string[];
+  } | null = null;
   private publicJobCacheGeneration = 0;
 
   constructor(
@@ -151,6 +171,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
           UPDATE jobs AS job
           SET is_active = false,
               moderation_status = 'closed',
+              updated_at = CURRENT_TIMESTAMP,
               moderation_note = 'Closed automatically after the application deadline.'
           FROM due_jobs
           WHERE job.id = due_jobs.id
@@ -245,7 +266,33 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
   async createFeaturedPlacement(
     dto: CreateFeaturedPlacementDto,
     actor: AuthenticatedUser,
+    commercialOrderId?: number,
   ) {
+    const paymentReference = dto.paymentReference?.trim() || null;
+    const complimentaryReason = dto.complimentaryReason?.trim() || null;
+    if (dto.fundingType === "paid_reference" && !paymentReference) {
+      throw new BadRequestException(
+        "Record a payment reference for this paid placement.",
+      );
+    }
+    if (dto.fundingType === "complimentary" && !complimentaryReason) {
+      throw new BadRequestException(
+        "Record why this complimentary placement was authorized.",
+      );
+    }
+    if (
+      dto.fundingType === "paid_reference" &&
+      complimentaryReason
+    ) {
+      throw new BadRequestException(
+        "A paid placement cannot include a complimentary authorization reason.",
+      );
+    }
+    if (dto.fundingType === "complimentary" && paymentReference) {
+      throw new BadRequestException(
+        "A complimentary placement cannot include a payment reference.",
+      );
+    }
     const startsAt = new Date(dto.startsAt);
     const endsAt = new Date(dto.endsAt);
     if (
@@ -314,7 +361,11 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
           startsAt,
           endsAt,
           status: startsAt > new Date() ? "scheduled" : "active",
-          paymentReference: dto.paymentReference?.trim() || null,
+          fundingType: dto.fundingType,
+          paymentReference,
+          commercialOrderId: commercialOrderId ?? null,
+          complimentaryReason,
+          cancellationReason: null,
         });
         if (saved.placementType === "email" && saved.status === "active") {
           await this.enqueueJobAlertGeneration(saved.jobId, manager, true);
@@ -324,45 +375,187 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     );
     await this.auditService.record({
       actorUserId: actor.id,
-      action: "admin.featured_job_placement_created",
+      action: commercialOrderId
+        ? "employer.featured_job_placement_purchased"
+        : "admin.featured_job_placement_created",
       targetType: "featured_job_placement",
       targetId: placement.id,
       details: {
         jobId: placement.jobId,
         organizationId: placement.organizationId,
         placementType: placement.placementType,
+        fundingType: placement.fundingType,
         paymentReference: placement.paymentReference,
+        commercialOrderId: placement.commercialOrderId,
+        complimentaryReason: placement.complimentaryReason,
       },
     });
     await this.invalidatePublicJobCache();
     return placement;
   }
 
-  async cancelFeaturedPlacement(placementId: number, actor: AuthenticatedUser) {
-    const placement = await this.featuredPlacements.findOneBy({
-      id: placementId,
-    });
-    if (!placement)
-      throw new NotFoundException("Featured placement was not found.");
-    if (!["scheduled", "active"].includes(placement.status))
-      throw new ConflictException(
-        "Only scheduled or active featured placements can be cancelled.",
+  async activatePaidJob(
+    jobId: number,
+    organizationId: number,
+    commercialOrderId: number,
+  ) {
+    const activated = await this.jobsRepository.manager.transaction(
+      async (manager) => {
+        const organizations = manager.getRepository(EmployerOrganization);
+        const organization = await organizations.findOne({
+          where: { id: organizationId },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!organization) return false;
+        const jobs = manager.getRepository(Job);
+        const job = await jobs.findOne({
+          where: { id: jobId, organizationId },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!job || job.moderationStatus !== "approved") return false;
+        if (job.isActive) return job.paidPostingOrderId === commercialOrderId;
+        if (jobPublicationError(job)) return false;
+        if (
+          job.applicationDeadline &&
+          job.applicationDeadline < currentJobDeadlineDate()
+        )
+          return false;
+        job.isActive = true;
+        job.publishedAt = new Date();
+        job.paidPostingOrderId = commercialOrderId;
+        const saved = await jobs.save(job);
+        await this.search?.enqueueJob(saved.id, manager);
+        await this.enqueueJobAlertGeneration(saved.id, manager);
+        return true;
+      },
+    );
+    if (!activated) return false;
+    await this.invalidatePublicJobCache();
+    await this.processJobAlert(jobId);
+    return true;
+  }
+
+  async cancelFeaturedPlacement(
+    placementId: number,
+    reason: string,
+    actor: AuthenticatedUser,
+  ) {
+    const cancellationReason = reason.trim();
+    if (cancellationReason.length < 5) {
+      throw new BadRequestException(
+        "Provide a cancellation reason of at least 5 characters.",
       );
-    placement.status = "cancelled";
-    const saved = await this.featuredPlacements.save(placement);
-    await this.auditService.record({
-      actorUserId: actor.id,
-      action: "admin.featured_job_placement_cancelled",
-      targetType: "featured_job_placement",
-      targetId: saved.id,
-      details: { jobId: saved.jobId, organizationId: saved.organizationId },
-    });
+    }
+    const saved = await this.featuredPlacements.manager.transaction(
+      async (manager) => {
+        const placements = manager.getRepository(FeaturedJobPlacement);
+        const placement = await placements.findOne({
+          where: { id: placementId },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!placement)
+          throw new NotFoundException("Featured placement was not found.");
+        if (!["scheduled", "active"].includes(placement.status))
+          throw new ConflictException(
+            "Only scheduled or active featured placements can be cancelled.",
+          );
+        placement.status = "cancelled";
+        placement.cancellationReason = cancellationReason;
+        const updated = await placements.save(placement);
+        await this.auditService.record(
+          {
+            actorUserId: actor.id,
+            action: "admin.featured_job_placement_cancelled",
+            targetType: "featured_job_placement",
+            targetId: updated.id,
+            details: {
+              jobId: updated.jobId,
+              organizationId: updated.organizationId,
+              reason: cancellationReason,
+            },
+          },
+          manager,
+        );
+        return updated;
+      },
+    );
     await this.invalidatePublicJobCache();
     return saved;
   }
 
   jobOptions() {
     return this.platformConfiguration.jobOptions();
+  }
+
+  async publicDiscoveryOptions(): Promise<{
+    categories: string[];
+    locations: string[];
+    industries: string[];
+    employmentTypes: string[];
+    workplaceTypes: string[];
+  }> {
+    const [options, activeTaxonomies] = await Promise.all([
+      this.platformConfiguration.jobOptions(),
+      this.jobsRepository
+        .createQueryBuilder("job")
+        .select("DISTINCT job.category", "category")
+        .addSelect("job.location", "location")
+        .addSelect("job.industry", "industry")
+        .addSelect("job.employmentType", "employmentType")
+        .addSelect("job.workplaceType", "workplaceType")
+        .where("job.isActive = true")
+        .andWhere(
+          "(job.applicationDeadline IS NULL OR job.applicationDeadline >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)",
+        )
+        .getRawMany<{
+          category: string | null;
+          location: string;
+          industry: string | null;
+          employmentType: string;
+          workplaceType: string;
+        }>(),
+    ]);
+    const categoriesWithJobs = new Set(
+      activeTaxonomies
+        .map((row) => row.category)
+        .filter((category): category is string => Boolean(category)),
+    );
+    const locationsWithJobs = activeTaxonomies.map((row) => row.location);
+    const industriesWithJobs = new Set(
+      activeTaxonomies
+        .map((row) => row.industry)
+        .filter((industry): industry is string => Boolean(industry)),
+    );
+    const employmentTypesWithJobs = new Set(
+      activeTaxonomies.map((row) => row.employmentType),
+    );
+    const workplaceTypesWithJobs = new Set(
+      activeTaxonomies.map((row) => row.workplaceType),
+    );
+    const hasRemoteJobs = activeTaxonomies.some(
+      (row) => row.workplaceType === "remote",
+    );
+    return {
+      categories: options.categories.filter((category) =>
+        categoriesWithJobs.has(category),
+      ),
+      locations: options.locations.filter((location) =>
+        location.toLowerCase() === "remote"
+          ? hasRemoteJobs
+          : locationsWithJobs.some((active) =>
+              active.toLowerCase().includes(location.toLowerCase()),
+            ),
+      ),
+      industries: options.industries.filter((industry) =>
+        industriesWithJobs.has(industry),
+      ),
+      employmentTypes: options.employmentTypes.filter((type) =>
+        employmentTypesWithJobs.has(type),
+      ),
+      workplaceTypes: options.workplaceTypes.filter((type) =>
+        workplaceTypesWithJobs.has(type),
+      ),
+    };
   }
 
   async findAll(filters: {
@@ -377,6 +570,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     category?: string;
     industry?: string;
     minimumSalary?: number;
+    maximumSalary?: number;
     salaryCurrency?: string;
     salaryPeriod?: string;
     freshnessDays?: number;
@@ -384,7 +578,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     skill?: string;
   }): Promise<PublicJobSearchResult> {
     this.validateSearchFilters(filters);
-    const page = Math.min(1_000_000, Math.max(1, filters.page ?? 1));
+    const page = Math.min(10_000, Math.max(1, filters.page ?? 1));
     const limit = Math.min(100, Math.max(1, filters.limit ?? 20));
     const cacheGeneration = this.publicJobCacheGeneration;
     const cacheKey = `public-jobs:${cacheGeneration}:${Buffer.from(JSON.stringify({ ...filters, page, limit })).toString("base64url")}`;
@@ -399,7 +593,12 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     const inFlight = this.publicJobQueries.get(cacheKey);
     if (inFlight) return inFlight;
 
-    const load = this.loadPublicJobResults(filters, page, limit).then(
+    const load = this.loadPublicJobResults(
+      filters,
+      page,
+      limit,
+      cacheGeneration,
+    ).then(
       async (response) => {
         if (cacheGeneration === this.publicJobCacheGeneration) {
           await this.cache?.set(cacheKey, JSON.stringify(response), 30);
@@ -430,6 +629,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
       category?: string;
       industry?: string;
       minimumSalary?: number;
+      maximumSalary?: number;
       salaryCurrency?: string;
       salaryPeriod?: string;
       freshnessDays?: number;
@@ -438,12 +638,15 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     },
     page: number,
     limit: number,
+    cacheGeneration: number,
   ): Promise<PublicJobSearchResult> {
+    const remoteLocation =
+      filters.location?.trim().toLowerCase() === "remote";
     const searchIds =
-      filters.query || filters.location
+      filters.query || (filters.location && !remoteLocation)
         ? ((await this.search?.searchIds({
             query: filters.query,
-            location: filters.location,
+            location: remoteLocation ? undefined : filters.location,
           })) ?? null)
         : null;
     const queryBuilder = this.jobsRepository
@@ -488,7 +691,11 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     }
 
     const location = filters.location?.trim();
-    if (location) {
+    if (location?.toLowerCase() === "remote") {
+      queryBuilder.andWhere("job.workplaceType = :remoteWorkplaceType", {
+        remoteWorkplaceType: "remote",
+      });
+    } else if (location) {
       queryBuilder.andWhere("job.location ILIKE :location ESCAPE '\\'", {
         location: `%${location.replace(/[\\%_]/g, "\\$&")}%`,
       });
@@ -525,7 +732,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
       });
     }
     if (filters.company) {
-      queryBuilder.andWhere("job.company = :company", {
+      queryBuilder.andWhere("LOWER(job.company) = LOWER(:company)", {
         company: filters.company,
       });
     }
@@ -541,9 +748,27 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     }
     if (filters.minimumSalary && filters.minimumSalary > 0) {
       queryBuilder
-        .andWhere("job.salaryMin >= :minimumSalary", {
-          minimumSalary: filters.minimumSalary,
-        })
+        .andWhere(
+          "COALESCE(job.salaryMax, job.salaryMin) >= :minimumSalary",
+          {
+            minimumSalary: filters.minimumSalary,
+          },
+        );
+    }
+    if (
+      filters.maximumSalary !== undefined &&
+      filters.maximumSalary >= 0
+    ) {
+      queryBuilder.andWhere(
+        "COALESCE(job.salaryMin, job.salaryMax) <= :maximumSalary",
+        { maximumSalary: filters.maximumSalary },
+      );
+    }
+    if (
+      (filters.minimumSalary !== undefined && filters.minimumSalary > 0) ||
+      filters.maximumSalary !== undefined
+    ) {
+      queryBuilder
         .andWhere("job.salaryCurrency = :salaryCurrency", {
           salaryCurrency: filters.salaryCurrency ?? "INR",
         })
@@ -568,19 +793,13 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         { freshnessDays: filters.freshnessDays },
       );
     }
-    if (filters.experience === "early") {
+    if (
+      filters.experience === "early" ||
+      filters.experience === "mid" ||
+      filters.experience === "senior"
+    ) {
       queryBuilder.andWhere(
-        "(substring(job.experience from '\\d+'))::int <= 2",
-      );
-    } else if (filters.experience === "mid") {
-      queryBuilder
-        .andWhere("(substring(job.experience from '\\d+'))::int <= 5")
-        .andWhere(
-          "COALESCE((substring(job.experience from '\\d+\\D+(\\d+)'))::int, CASE WHEN job.experience ILIKE '%+%' THEN 2147483647 ELSE (substring(job.experience from '\\d+'))::int END) >= 3",
-        );
-    } else if (filters.experience === "senior") {
-      queryBuilder.andWhere(
-        "COALESCE((substring(job.experience from '\\d+\\D+(\\d+)'))::int, CASE WHEN job.experience ILIKE '%+%' THEN 2147483647 ELSE (substring(job.experience from '\\d+'))::int END) >= 5",
+        jobExperienceFilterSql("job.experience", filters.experience),
       );
     }
 
@@ -606,21 +825,62 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         )
         .addOrderBy("job.createdAt", "DESC");
       if (searchPosition) queryBuilder.addOrderBy(searchPosition, "ASC");
+      queryBuilder.addOrderBy("job.id", "DESC");
     } else if (filters.sort === "title") {
       queryBuilder
         .orderBy(featuredOrdering, "DESC")
         .addOrderBy("job.title", "ASC")
         .addOrderBy("job.createdAt", "DESC");
       if (searchPosition) queryBuilder.addOrderBy(searchPosition, "ASC");
+      queryBuilder.addOrderBy("job.id", "DESC");
     } else {
       queryBuilder.orderBy(featuredOrdering, "DESC");
       if (searchPosition) queryBuilder.addOrderBy(searchPosition, "ASC");
       queryBuilder.addOrderBy("job.createdAt", "DESC");
+      queryBuilder.addOrderBy("job.id", "DESC");
     }
 
     const [items, total] = await queryBuilder.getManyAndCount();
     const itemsWithPlacements = await this.withFeaturedPlacementTypes(items);
-    const companies = await this.jobsRepository
+    const response = {
+      items: itemsWithPlacements,
+      total,
+      page,
+      limit,
+      companies: await this.getPublicCompanies(cacheGeneration),
+    };
+    return response;
+  }
+
+  private async getPublicCompanies(generation: number): Promise<string[]> {
+    if (
+      this.publicCompanyCache?.generation === generation &&
+      this.publicCompanyCache.expiresAt > Date.now()
+    ) {
+      return this.publicCompanyCache.companies;
+    }
+    const cacheKey = `public-jobs:${generation}:companies`;
+    const cached =
+      generation === this.publicJobCacheGeneration
+        ? await this.cache?.get(cacheKey)
+        : null;
+    if (cached) {
+      try {
+        const companies: unknown = JSON.parse(cached);
+        if (
+          Array.isArray(companies) &&
+          companies.every((company) => typeof company === "string")
+        ) {
+          return companies;
+        }
+      } catch {
+        this.logger.warn("Ignoring malformed public company cache entry.");
+      }
+    }
+
+    const inFlight = this.publicCompanyQueries.get(cacheKey);
+    if (inFlight) return inFlight;
+    const load = this.jobsRepository
       .createQueryBuilder("job")
       .select("DISTINCT job.company", "company")
       .where("job.isActive = :isActive", { isActive: true })
@@ -628,15 +888,27 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         "(job.applicationDeadline IS NULL OR job.applicationDeadline >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)",
       )
       .orderBy("job.company", "ASC")
-      .getRawMany<{ company: string }>();
-    const response = {
-      items: itemsWithPlacements,
-      total,
-      page,
-      limit,
-      companies: companies.map(({ company }) => company),
-    };
-    return response;
+      .getRawMany<{ company: string }>()
+      .then(async (rows) => {
+        const companies = rows.map(({ company }) => company);
+        if (generation === this.publicJobCacheGeneration) {
+          this.publicCompanyCache = {
+            generation,
+            expiresAt: Date.now() + 30_000,
+            companies,
+          };
+          await this.cache?.set(cacheKey, JSON.stringify(companies), 30);
+        }
+        return companies;
+      });
+    this.publicCompanyQueries.set(cacheKey, load);
+    try {
+      return await load;
+    } finally {
+      if (this.publicCompanyQueries.get(cacheKey) === load) {
+        this.publicCompanyQueries.delete(cacheKey);
+      }
+    }
   }
 
   private validateSearchFilters(filters: {
@@ -653,6 +925,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     sort?: string;
     skill?: string;
     minimumSalary?: number;
+    maximumSalary?: number;
     freshnessDays?: number;
   }): void {
     const limits: Array<[string, unknown, number]> = [
@@ -699,6 +972,51 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         "Freshness must be between 0 and 3650 days.",
       );
     }
+    if (
+      filters.maximumSalary !== undefined &&
+      (!Number.isSafeInteger(filters.maximumSalary) ||
+        filters.maximumSalary < 0 ||
+        filters.maximumSalary > 2_000_000_000)
+    ) {
+      throw new BadRequestException(
+        "Maximum salary is outside the supported range.",
+      );
+    }
+    if (
+      filters.minimumSalary !== undefined &&
+      filters.maximumSalary !== undefined &&
+      filters.maximumSalary < filters.minimumSalary
+    ) {
+      throw new BadRequestException(
+        "Maximum salary cannot be lower than minimum salary.",
+      );
+    }
+    if (
+      filters.experience !== undefined &&
+      !["early", "mid", "senior"].includes(filters.experience)
+    ) {
+      throw new BadRequestException("Choose a supported experience range.");
+    }
+    if (
+      filters.sort !== undefined &&
+      !["newest", "salary", "title"].includes(filters.sort)
+    ) {
+      throw new BadRequestException("Choose a supported job sort order.");
+    }
+    if (
+      filters.salaryCurrency !== undefined &&
+      !JOB_SALARY_CURRENCIES.some(
+        (currency) => currency === filters.salaryCurrency,
+      )
+    ) {
+      throw new BadRequestException("Choose a supported salary currency.");
+    }
+    if (
+      filters.salaryPeriod !== undefined &&
+      !JOB_SALARY_PERIODS.some((period) => period === filters.salaryPeriod)
+    ) {
+      throw new BadRequestException("Choose a supported salary period.");
+    }
   }
 
   async syncSearchIndex(job: Job, manager?: EntityManager): Promise<void> {
@@ -708,20 +1026,83 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
 
   private async invalidatePublicJobCache(): Promise<void> {
     this.publicJobCacheGeneration += 1;
+    this.publicCompanyCache = null;
     await this.cache?.deleteByPrefix("public-jobs:");
   }
 
-  async findAllForAdministration(): Promise<Array<Job & { expired: boolean }>> {
-    const jobs = await this.jobsRepository.find({
-      order: { createdAt: "DESC" },
-    });
+  async findAllForAdministration(
+    page = 1,
+    limit = 25,
+    filters: { query?: string; status?: string; company?: string } = {},
+  ): Promise<{
+    items: Array<Job & { expired: boolean }>;
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const safePage = Math.min(1_000_000, Math.max(1, page));
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const query = filters.query?.trim();
+    const company = filters.company?.trim();
+    const supportedStatuses = [
+      "active",
+      "expired",
+      "draft",
+      "pending_review",
+      "rejected",
+      "paused",
+      "closed",
+    ];
+    if (filters.status && !supportedStatuses.includes(filters.status)) {
+      throw new BadRequestException("Choose a supported job status.");
+    }
+    if (query && query.length > 120) {
+      throw new BadRequestException("Search must be 120 characters or fewer.");
+    }
+    if (company && company.length > 120) {
+      throw new BadRequestException("Company search must be 120 characters or fewer.");
+    }
     const today = currentJobDeadlineDate();
-    return jobs.map((job) => ({
-      ...job,
-      expired: Boolean(
-        job.applicationDeadline && job.applicationDeadline < today,
-      ),
-    }));
+    const jobsQuery = this.jobsRepository
+      .createQueryBuilder("job")
+      .orderBy("job.createdAt", "DESC")
+      .addOrderBy("job.id", "DESC")
+      .skip((safePage - 1) * safeLimit)
+      .take(safeLimit);
+    if (query) {
+      jobsQuery.andWhere(
+        "(job.title ILIKE :query OR job.company ILIKE :query OR job.location ILIKE :query OR CAST(job.id AS text) = :jobId)",
+        { query: `%${query}%`, jobId: query },
+      );
+    }
+    if (company) {
+      jobsQuery.andWhere("job.company ILIKE :company", {
+        company: `%${company}%`,
+      });
+    }
+    if (filters.status === "active") {
+      jobsQuery.andWhere("job.isActive = true")
+        .andWhere("(job.applicationDeadline IS NULL OR job.applicationDeadline >= :today)", { today });
+    } else if (filters.status === "expired") {
+      jobsQuery.andWhere("job.isActive = true")
+        .andWhere("job.applicationDeadline < :today", { today });
+    } else if (filters.status) {
+      jobsQuery.andWhere("job.moderationStatus = :status", {
+        status: filters.status,
+      });
+    }
+    const [jobs, total] = await jobsQuery.getManyAndCount();
+    return {
+      items: jobs.map((job) => ({
+        ...job,
+        expired: Boolean(
+          job.applicationDeadline && job.applicationDeadline < today,
+        ),
+      })),
+      total,
+      page: safePage,
+      limit: safeLimit,
+    };
   }
 
   async create(
@@ -794,6 +1175,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
             experience: dto.experience?.trim() || null,
             description: dto.description?.trim() || null,
             isActive: dto.isActive ?? false,
+            publishedAt: dto.isActive ? new Date() : null,
             moderationStatus: dto.isActive ? "approved" : "draft",
             moderationNote: null,
             organizationId: employerOrganizationId,
@@ -912,6 +1294,9 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     }
 
     Object.assign(job, dto);
+    if (dto.isActive === true && !wasActive) {
+      job.publishedAt = new Date();
+    }
     if (dto.skills !== undefined) {
       job.skills = normalizeJobSkills(dto.skills);
     }
@@ -996,18 +1381,23 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     actor: AuthenticatedUser,
     ipAddress?: string,
   ) {
-    const { saved, wasActive, previousStatus } =
+    const { saved, wasActive, previousStatus, requiresPostingPurchase } =
       await this.jobsRepository.manager.transaction(async (manager) => {
         const jobs = manager.getRepository(Job);
         const observedJob = await jobs.findOneBy({ id });
         if (!observedJob)
           throw new NotFoundException(`Job ${id} was not found`);
-        if (status === "approved" && observedJob.organizationId != null) {
-          await this.assertOrganizationJobQuota(
+        let requiresPostingPurchase = false;
+        if (
+          status === "approved" &&
+          observedJob.organizationId != null &&
+          !observedJob.isActive
+        ) {
+          requiresPostingPurchase = !(await this.hasOrganizationJobQuota(
             manager,
             observedJob.organizationId,
             id,
-          );
+          ));
         }
         const job = await jobs.findOne({
           where: { id },
@@ -1023,7 +1413,10 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         const wasActive = job.isActive;
         job.moderationStatus = status;
         job.moderationNote = reason.trim();
-        job.isActive = status === "approved";
+        job.isActive = status === "approved" && !requiresPostingPurchase;
+        if (job.isActive && !wasActive) {
+          job.publishedAt = new Date();
+        }
         if (job.isActive) {
           const readinessError = jobPublicationError(job);
           if (readinessError) throw new BadRequestException(readinessError);
@@ -1034,9 +1427,14 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         }
         const updated = await jobs.save(job);
         await this.search?.enqueueJob(updated.id, manager);
-        if (status === "approved" && !wasActive)
+        if (updated.isActive && !wasActive)
           await this.enqueueJobAlertGeneration(updated.id, manager);
-        return { saved: updated, wasActive, previousStatus };
+        return {
+          saved: updated,
+          wasActive,
+          previousStatus,
+          requiresPostingPurchase,
+        };
       });
     await this.invalidatePublicJobCache();
     await this.auditService.record({
@@ -1048,14 +1446,15 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         previousStatus,
         status,
         reason: saved.moderationNote,
+        requiresPostingPurchase,
       },
       ipAddress,
     });
     const notificationDelivery =
-      status === "approved" && !wasActive
+      saved.isActive && !wasActive
         ? await this.processJobAlert(saved.id)
         : undefined;
-    return { ...saved, notificationDelivery };
+    return { ...saved, notificationDelivery, requiresPostingPurchase };
   }
 
   async permanentlyDelete(
@@ -1190,6 +1589,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         "The company workspace no longer exists; job activation was cancelled.",
       );
     }
+
     const limits = await employerPlanLimits(
       organization,
       this.razorpayConfiguration,
@@ -1208,6 +1608,35 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         `This company’s plan allows ${limits.activeJobs} active job(s). Close a job or upgrade the plan before activating this listing.`,
       );
     }
+  }
+
+  private async hasOrganizationJobQuota(
+    manager: EntityManager,
+    organizationId: number,
+    excludedJobId?: number,
+  ) {
+    const organization = await manager
+      .getRepository(EmployerOrganization)
+      .findOne({
+        where: { id: organizationId },
+        lock: { mode: "pessimistic_write" },
+      });
+    if (!organization)
+      throw new ConflictException(
+        "The company workspace no longer exists; job activation was cancelled.",
+      );
+    const limits = await employerPlanLimits(
+      organization,
+      this.razorpayConfiguration,
+    );
+    const counts = (await manager.query(
+      `SELECT COUNT(*)::int AS active
+       FROM jobs
+       WHERE organization_id = $1 AND is_active = true
+         AND ($2::int IS NULL OR id <> $2)`,
+      [organizationId, excludedJobId ?? null],
+    )) as Array<{ active: number | string }>;
+    return Number(counts[0]?.active ?? 0) < limits.activeJobs;
   }
 
   async enqueueJobAlertGeneration(
@@ -1396,41 +1825,49 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         jobAlertEmails: true,
       });
       const matchingProfiles = profiles.filter((profile) => {
-        const roleMatches = profile.desiredJobTitles.some((title) => {
-          const candidateTitle = title.toLocaleLowerCase();
-          const jobTitle = job.title.toLocaleLowerCase();
-          return (
-            candidateTitle.includes(jobTitle) ||
-            jobTitle.includes(candidateTitle)
-          );
-        });
+        const roleTitles = [
+          ...(profile.desiredJobTitles ?? []),
+          ...(profile.experience ?? []).map((entry) => entry.title),
+        ];
+        const roleMatches = roleTitles.some((title) =>
+          matchesRoleTitle(title, job.title),
+        );
+        const skillGap = analyzeSkillGap(
+          this.parseProfileSkillsForAlert(profile),
+          job.skills ?? [],
+          job.preferredSkills ?? [],
+        );
+        const careerEvidenceMatches = matchesCareerEvidence(
+          profile,
+          `${job.title} ${job.description || ""}`,
+        );
+        const profileRelevanceMatches =
+          roleMatches ||
+          skillGap.matchedSkills.length > 0 ||
+          skillGap.matchedPreferredSkills.length > 0 ||
+          careerEvidenceMatches;
         const workplaceMatches =
-          !profile.workplaceTypes.length ||
+          !(profile.workplaceTypes ?? []).length ||
           profile.workplaceTypes.includes(job.workplaceType);
         const employmentMatches =
-          !profile.employmentTypes.length ||
+          !(profile.employmentTypes ?? []).length ||
           profile.employmentTypes.includes(job.employmentType);
-        const preferredLocations = profile.location
-          .split(/[,;|]/)
-          .map((value) => value.trim().toLocaleLowerCase())
-          .filter(Boolean);
-        const jobLocation = job.location.toLocaleLowerCase();
+        const hasLocationPreference =
+          Boolean(profile.preferredLocations?.length) ||
+          Boolean(profile.location?.trim());
         const locationMatches =
-          !preferredLocations.length ||
-          preferredLocations.some(
-            (preferred) =>
-              jobLocation.includes(preferred) ||
-              (preferred.includes("remote") && job.workplaceType === "remote"),
+          !hasLocationPreference ||
+          matchesCandidateLocation(
+            job.location,
+            job.workplaceType,
+            profile.preferredLocations ?? [],
+            profile.location ?? "",
           );
-        const salary = profile.salaryPreferences;
         const salaryMatches =
-          !salary.minimum ||
-          (job.salaryMin !== null &&
-            job.salaryMin >= salary.minimum &&
-            (!salary.currency || salary.currency === job.salaryCurrency) &&
-            (!salary.period || salary.period === job.salaryPeriod));
+          matchSalaryPreference(job, profile.salaryPreferences) !==
+          "incompatible";
         return (
-          roleMatches &&
+          profileRelevanceMatches &&
           workplaceMatches &&
           employmentMatches &&
           locationMatches &&
@@ -1443,12 +1880,6 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
       let savedSearchFailure = 0;
       try {
         savedSearches = await this.savedSearchesService.matchingForJob(job);
-        const optedInUserIds = new Set(
-          matchingProfiles.map((profile) => profile.userId),
-        );
-        savedSearches = savedSearches.filter((search) =>
-          optedInUserIds.has(search.userId),
-        );
       } catch (error) {
         savedSearchFailure = 1;
         this.logger.error(
@@ -1457,6 +1888,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
           }`,
         );
       }
+
       const userIds = [
         ...new Set([
           ...matchingProfiles.map((profile) => profile.userId),
@@ -1477,33 +1909,40 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
       const jobUrl = appUrl
         ? `${appUrl.replace(/\/+$/, "")}/#job/${encodeURIComponent(job.id)}`
         : null;
-      const results = await Promise.allSettled(
-        recipients.map((recipient) =>
-          this.emailDelivery.sendNotification(
-            recipient.email,
-            `${emailFeatured ? "Featured job" : "New job"} matching your preferences: ${job.title}`,
-            `${emailFeatured ? "Featured opportunity: " : ""}${job.title} at ${job.company} in ${job.location} matches your saved job preferences${matchingSearches.has(recipient.id) ? ` (${matchingSearches.get(recipient.id)?.join(", ")})` : ""}.${jobUrl ? ` View this listing: ${jobUrl}` : ""}`,
-            featuredPlacementId
-              ? `featured-placement:${featuredPlacementId}:${recipient.id}`
-              : `job-alert:${job.id}:${recipient.id}:${job.createdAt.toISOString()}`,
-            "job_alert",
-            {
-              jobTitle: job.title,
-              company: job.company,
-              location: job.location,
-              savedSearchNames: matchingSearches.has(recipient.id)
-                ? ` (${matchingSearches.get(recipient.id)?.join(", ")})`
-                : "",
-              jobUrl: jobUrl ? ` View this listing: ${jobUrl}` : "",
-            },
-            { userId: recipient.id, category: "job_alert" },
+      let queued = 0;
+      let failed = savedSearchFailure;
+      for (let offset = 0; offset < recipients.length; offset += 50) {
+        const batch = recipients.slice(offset, offset + 50);
+        const results = await Promise.allSettled(
+          batch.map((recipient) =>
+            this.emailDelivery.sendNotification(
+              recipient.email,
+              `${emailFeatured ? "Featured job" : "New job"} matching your preferences: ${job.title}`,
+              `${emailFeatured ? "Featured opportunity: " : ""}${job.title} at ${job.company} in ${job.location} matches your saved job preferences${matchingSearches.has(recipient.id) ? ` (${matchingSearches.get(recipient.id)?.join(", ")})` : ""}.${jobUrl ? ` View this listing: ${jobUrl}` : ""}`,
+              featuredPlacementId
+                ? `featured-placement:${featuredPlacementId}:${recipient.id}`
+                : `job-alert:${job.id}:${recipient.id}:${job.createdAt.toISOString()}`,
+              "job_alert",
+              {
+                jobTitle: job.title,
+                company: job.company,
+                location: job.location,
+                savedSearchNames: matchingSearches.has(recipient.id)
+                  ? ` (${matchingSearches.get(recipient.id)?.join(", ")})`
+                  : "",
+                jobUrl: jobUrl ? ` View this listing: ${jobUrl}` : "",
+              },
+              { userId: recipient.id, category: "job_alert" },
+            ),
           ),
-        ),
-      );
-      const queued = results.filter(
-        (result) => result.status === "fulfilled",
-      ).length;
-      const failed = results.length - queued + savedSearchFailure;
+        );
+        queued += results.filter(
+          (result) => result.status === "fulfilled",
+        ).length;
+        failed += results.filter(
+          (result) => result.status === "rejected",
+        ).length;
+      }
       if (failed) {
         this.logger.error(
           `${failed} job alert email(s) could not be queued for job ${job.id}.`,
@@ -1518,5 +1957,27 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
       );
       return { queued: 0, failed: 1 };
     }
+  }
+
+  private parseProfileSkillsForAlert(profile: CandidateProfile): string[] {
+    try {
+      const parsed: unknown = JSON.parse(profile.skills || "[]");
+      if (
+        Array.isArray(parsed) &&
+        parsed.every((skill) => typeof skill === "string")
+      ) {
+        return parsed;
+      }
+      this.logger.error(
+        `Candidate ${profile.userId} has skills in an invalid format; skill-based alerts were skipped.`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Candidate ${profile.userId} skills could not be parsed; skill-based alerts were skipped: ${
+          error instanceof Error ? error.message : "unknown parse error"
+        }`,
+      );
+    }
+    return [];
   }
 }

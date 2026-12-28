@@ -35,6 +35,11 @@ import {
 import { CreateManagedUserDto } from "./dto/create-managed-user.dto";
 import { OpenSearchService } from "../infrastructure/open-search.service";
 
+export enum AdminUserStatusFilter {
+  ACTIVE = "active",
+  INACTIVE = "inactive",
+}
+
 type SafeUser = Pick<
   User,
   | "id"
@@ -67,6 +72,8 @@ export class AdminUsersService {
     page = 1,
     limit = 25,
     role?: UserRole,
+    query?: string,
+    status?: AdminUserStatusFilter,
   ): Promise<{
     items: SafeUser[];
     total: number;
@@ -75,26 +82,43 @@ export class AdminUsersService {
   }> {
     const safePage = Math.max(1, page);
     const safeLimit = Math.min(100, Math.max(1, limit));
-    const [items, total] = await this.usersRepository.findAndCount({
-      select: {
-        id: true,
-        email: true,
-        displayName: true,
-        role: true,
-        companyName: true,
-        companyWebsite: true,
-        employerApprovalStatus: true,
-        emailVerified: true,
-        isActive: true,
-        mustChangePassword: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-      where: role ? { role } : {},
-      order: { createdAt: "DESC", id: "DESC" },
-      skip: (safePage - 1) * safeLimit,
-      take: safeLimit,
-    });
+    const search = query?.trim();
+    if (search && search.length > 120) {
+      throw new BadRequestException("Search must be 120 characters or fewer.");
+    }
+    const users = this.usersRepository
+      .createQueryBuilder("user")
+      .select([
+        "user.id",
+        "user.email",
+        "user.displayName",
+        "user.role",
+        "user.companyName",
+        "user.companyWebsite",
+        "user.employerApprovalStatus",
+        "user.emailVerified",
+        "user.isActive",
+        "user.mustChangePassword",
+        "user.createdAt",
+        "user.updatedAt",
+      ])
+      .orderBy("user.createdAt", "DESC")
+      .addOrderBy("user.id", "DESC")
+      .skip((safePage - 1) * safeLimit)
+      .take(safeLimit);
+    if (role) users.andWhere("user.role = :role", { role });
+    if (status) {
+      users.andWhere("user.isActive = :isActive", {
+        isActive: status === AdminUserStatusFilter.ACTIVE,
+      });
+    }
+    if (search) {
+      users.andWhere(
+        "(user.displayName ILIKE :search OR user.email ILIKE :search OR user.companyName ILIKE :search OR CAST(user.id AS text) = :idSearch)",
+        { search: `%${search}%`, idSearch: search },
+      );
+    }
+    const [items, total] = await users.getManyAndCount();
     return { items, total, page: safePage, limit: safeLimit };
   }
 

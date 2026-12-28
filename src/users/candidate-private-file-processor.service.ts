@@ -6,8 +6,9 @@ import {
   OnModuleInit,
 } from "@nestjs/common";
 import { InjectDataSource } from "@nestjs/typeorm";
+import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import { DataSource } from "typeorm";
+import { DataSource, EntityManager } from "typeorm";
 import { backgroundWorkersEnabled } from "../infrastructure/process-role";
 import { CandidateFileScanService } from "./candidate-file-scan.service";
 import { CandidateFileStorageService } from "./candidate-file-storage.service";
@@ -22,6 +23,8 @@ interface CleanupClaim {
   storagePath: string;
   attempts: number;
 }
+
+const maximumScanAttempts = 8;
 
 @Injectable()
 export class CandidatePrivateFileProcessor
@@ -64,6 +67,22 @@ export class CandidatePrivateFileProcessor
     };
   }
 
+  async retryFailedScans(manager: EntityManager): Promise<number> {
+    const retried = (await manager.query(
+      `UPDATE candidate_private_file_scans
+       SET status = 'pending',
+           attempts = 0,
+           next_attempt_at = now(),
+           claim_token = NULL,
+           claimed_until = NULL,
+           scanned_at = NULL,
+           last_error = NULL
+       WHERE status = 'failed'
+       RETURNING storage_path`,
+    )) as Array<{ storage_path: string }>;
+    return retried.length;
+  }
+
   private runCycle(): void {
     if (this.processing) return;
     this.processing = true;
@@ -82,10 +101,66 @@ export class CandidatePrivateFileProcessor
 
   private async processCycle(): Promise<void> {
     await this.pruneResumeHistory();
+    await this.backfillResumeHashes();
     await this.expirePendingDocuments();
     await this.scanPendingFiles();
     await this.queueInfectedFiles();
     await this.processCleanupOutbox();
+  }
+
+  private async backfillResumeHashes(): Promise<void> {
+    const records = (await this.dataSource.query(
+      `SELECT id, storage_path AS "storagePath"
+       FROM candidate_resume_versions
+       WHERE content_sha256 IS NULL
+         AND content_hash_checked_at IS NULL
+       ORDER BY created_at ASC, id ASC
+       LIMIT 10`,
+    )) as Array<{ id: number; storagePath: string }>;
+
+    for (const record of records) {
+      try {
+        const file = await this.storage.downloadForScan(record.storagePath);
+        const contentSha256 = createHash("sha256").update(file).digest("hex");
+        await this.dataSource.query(
+          `UPDATE candidate_resume_versions
+           SET content_sha256 = $2,
+               content_hash_checked_at = now()
+           WHERE id = $1
+             AND content_sha256 IS NULL
+             AND content_hash_checked_at IS NULL`,
+          [record.id, contentSha256],
+        );
+      } catch (error) {
+        const driverError =
+          error &&
+          typeof error === "object" &&
+          "driverError" in error &&
+          error.driverError &&
+          typeof error.driverError === "object"
+            ? error.driverError
+            : error;
+        const duplicateHash =
+          driverError &&
+          typeof driverError === "object" &&
+          "code" in driverError &&
+          driverError.code === "23505";
+        if (duplicateHash) {
+          await this.dataSource.query(
+            `UPDATE candidate_resume_versions
+             SET content_hash_checked_at = now()
+             WHERE id = $1 AND content_sha256 IS NULL`,
+            [record.id],
+          );
+          continue;
+        }
+        this.logger.warn(
+          `Resume content hash backfill will retry for version ${record.id}: ${
+            error instanceof Error ? error.message : "unknown storage error"
+          }`,
+        );
+      }
+    }
   }
 
   private async pruneResumeHistory(): Promise<void> {
@@ -198,6 +273,7 @@ export class CandidatePrivateFileProcessor
       } catch (error) {
         const infected = error instanceof BadRequestException;
         const attempts = record.attempts + 1;
+        const failed = !infected && attempts >= maximumScanAttempts;
         const delay = Math.min(3_600_000, 1_000 * 2 ** Math.min(attempts, 12));
         const reason = infected
           ? "Malware detected by ClamAV."
@@ -211,13 +287,13 @@ export class CandidatePrivateFileProcessor
                next_attempt_at = now() + ($5 * interval '1 millisecond'),
                claim_token = NULL,
                claimed_until = NULL,
-               scanned_at = CASE WHEN $3 = 'infected' THEN now() ELSE scanned_at END,
+               scanned_at = CASE WHEN $3 IN ('infected', 'failed') THEN now() ELSE scanned_at END,
                last_error = $6
            WHERE storage_path = $1 AND claim_token = $2`,
           [
             record.storagePath,
             claimToken,
-            infected ? "infected" : "pending",
+            infected ? "infected" : failed ? "failed" : "pending",
             attempts,
             delay,
             reason.slice(0, 1000),
@@ -226,6 +302,10 @@ export class CandidatePrivateFileProcessor
         if (infected) {
           this.logger.error(
             "A legacy candidate file was rejected by the malware scanner.",
+          );
+        } else if (failed) {
+          this.logger.error(
+            `Legacy candidate file scan exhausted ${maximumScanAttempts} attempts and requires a new upload or administrator review.`,
           );
         } else {
           this.logger.warn(
@@ -260,16 +340,25 @@ export class CandidatePrivateFileProcessor
 
     for (const record of records) {
       try {
-        if (await this.isReferenced(record.storagePath)) {
-          await this.dataSource.query(
-            `DELETE FROM candidate_private_file_cleanup_outbox
-             WHERE id = $1 AND claim_token = $2`,
-            [record.id, claimToken],
-          );
-          continue;
-        }
-        await this.storage.remove(record.storagePath);
         await this.dataSource.transaction(async (manager) => {
+          const claims = (await manager.query(
+            `SELECT id
+             FROM candidate_private_file_cleanup_outbox
+             WHERE id = $1 AND claim_token = $2
+             FOR UPDATE`,
+            [record.id, claimToken],
+          )) as Array<{ id: string }>;
+          if (!claims.length) return;
+          await this.storage.lockStoragePath(manager, record.storagePath);
+          if (await this.isReferenced(record.storagePath, manager)) {
+            await manager.query(
+              `DELETE FROM candidate_private_file_cleanup_outbox
+               WHERE id = $1 AND claim_token = $2`,
+              [record.id, claimToken],
+            );
+            return;
+          }
+          await this.storage.remove(record.storagePath);
           await manager.query(
             `DELETE FROM candidate_private_file_cleanup_outbox
              WHERE id = $1 AND claim_token = $2`,
@@ -310,8 +399,12 @@ export class CandidatePrivateFileProcessor
     );
   }
 
-  private async isReferenced(path: string): Promise<boolean> {
-    const [result] = (await this.dataSource.query(
+  private async isReferenced(
+    path: string,
+    manager?: EntityManager,
+  ): Promise<boolean> {
+    const executor = manager ?? this.dataSource;
+    const [result] = (await executor.query(
       `SELECT EXISTS (
          SELECT 1 FROM candidate_profiles
          WHERE photo_path = $1 OR resume_path = $1

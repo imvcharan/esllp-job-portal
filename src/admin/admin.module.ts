@@ -38,6 +38,7 @@ import { CandidateApplicationDocument } from "../users/candidate-application-doc
 import { CandidateResumeVersion } from "../users/candidate-resume-version.entity";
 import { CandidateStorageModule } from "../users/candidate-storage.module";
 import { EmployerSubscriptionPayment } from "../employers/employer-subscription-payment.entity";
+import { EmployerCommercialOrder } from "../payments/employer-commercial-order.entity";
 import { AdminPlatformConfigurationController } from "./admin-platform-configuration.controller";
 import { PlatformConfigurationModule } from "../platform-config/platform-configuration.module";
 import { NotificationsModule } from "../notifications/notifications.module";
@@ -48,6 +49,10 @@ import { InfrastructureModule } from "../infrastructure/infrastructure.module";
 import { AdminBackgroundJobsController } from "./admin-background-jobs.controller";
 import { EmployersModule } from "../employers/employers.module";
 import { JobsModule } from "../jobs/jobs.module";
+import { CandidateRecommendationFeedback } from "../users/candidate-recommendation-feedback.entity";
+import { EmployerCandidateMatchReview } from "../employers/employer-candidate-match-review.entity";
+import { SupportCasesModule } from "../support/support-cases.module";
+import { AdminExportsController } from "./admin-exports.controller";
 
 @Module({
   imports: [
@@ -75,7 +80,10 @@ import { JobsModule } from "../jobs/jobs.module";
       EmailNotificationOutbox,
       CandidateApplicationDocument,
       CandidateResumeVersion,
+      CandidateRecommendationFeedback,
+      EmployerCandidateMatchReview,
       EmployerSubscriptionPayment,
+      EmployerCommercialOrder,
     ]),
     AuditModule,
     AuthModule,
@@ -87,6 +95,7 @@ import { JobsModule } from "../jobs/jobs.module";
     CandidateStorageModule,
     EmployersModule,
     JobsModule,
+    SupportCasesModule,
   ],
   controllers: [
     AdminUsersController,
@@ -100,6 +109,7 @@ import { JobsModule } from "../jobs/jobs.module";
     AdminPlatformConfigurationController,
     AdminNotificationTemplatesController,
     AdminTwilioConfigurationController,
+    AdminExportsController,
   ],
   providers: [AdminUsersService, AdminInsightsService, CandidatePremiumService],
 })

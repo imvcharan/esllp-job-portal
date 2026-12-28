@@ -18,8 +18,17 @@ export class CandidateFileStorageService {
   private readonly serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   private readonly bucket =
     process.env.SUPABASE_CANDIDATE_BUCKET?.trim() || "candidate-private";
+  private bucketPrivacyCheckedAt = 0;
+  private bucketIsPrivate: boolean | null = null;
 
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+
+  async lockStoragePath(manager: EntityManager, path: string): Promise<void> {
+    await manager.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [path],
+    );
+  }
 
   newObjectPath(
     userId: number,
@@ -30,6 +39,7 @@ export class CandidateFileStorageService {
   }
 
   async upload(path: string, contentType: string, data: Uint8Array) {
+    await this.assertPrivateBucket();
     const body = new ArrayBuffer(data.byteLength);
     new Uint8Array(body).set(data);
     const response = await this.request(
@@ -52,7 +62,13 @@ export class CandidateFileStorageService {
   }
 
   async createSignedUrl(path: string): Promise<string> {
+    await this.assertPrivateBucket();
     const status = await this.scanStatus(path);
+    if (status === "failed") {
+      throw new ServiceUnavailableException(
+        "This private file could not be verified. Upload a clean replacement to use it.",
+      );
+    }
     if (status !== "clean") {
       throw new ServiceUnavailableException(
         "This private file is unavailable until its security scan is complete.",
@@ -184,21 +200,80 @@ export class CandidateFileStorageService {
     return Buffer.concat(chunks, totalBytes);
   }
 
+  async downloadForExport(
+    path: string,
+  ): Promise<{ data: Buffer; contentType: string }> {
+    const rows = (await this.dataSource.query(
+      `SELECT status, content_type AS "contentType"
+       FROM candidate_private_file_scans
+       WHERE storage_path = $1`,
+      [path],
+    )) as Array<{
+      status: "pending" | "clean" | "infected" | "failed";
+      contentType: string;
+    }>;
+    const scan = rows[0];
+    if (!scan || scan.status !== "clean") {
+      throw new ServiceUnavailableException(
+        "A file in this export is unavailable until its security scan is complete.",
+      );
+    }
+
+    const response = await this.request(
+      `/object/${encodeURIComponent(this.bucket)}/${this.encodePath(path)}`,
+      { method: "GET" },
+      "read a private file for account export",
+    );
+    if (!response.ok || !response.body) {
+      throw new ServiceUnavailableException(
+        `Private file storage could not provide an account export file (HTTP ${response.status}).`,
+      );
+    }
+    const maximumBytes = 8 * 1024 * 1024;
+    const declaredLength = Number(response.headers.get("content-length") || 0);
+    if (declaredLength > maximumBytes) {
+      throw new ServiceUnavailableException(
+        "A private file exceeds the supported account export size.",
+      );
+    }
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maximumBytes) {
+        await reader.cancel();
+        throw new ServiceUnavailableException(
+          "A private file exceeds the supported account export size.",
+        );
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return {
+      data: Buffer.concat(chunks, totalBytes),
+      contentType: scan.contentType,
+    };
+  }
+
   async scanStatus(
     path: string,
-  ): Promise<"pending" | "clean" | "infected" | null> {
+  ): Promise<"pending" | "clean" | "infected" | "failed" | null> {
     const rows = (await this.dataSource.query(
       `SELECT status
        FROM candidate_private_file_scans
        WHERE storage_path = $1`,
       [path],
-    )) as Array<{ status: "pending" | "clean" | "infected" }>;
+    )) as Array<{
+      status: "pending" | "clean" | "infected" | "failed";
+    }>;
     return rows[0]?.status ?? null;
   }
 
   async scanStatuses(
     paths: string[],
-  ): Promise<Map<string, "pending" | "clean" | "infected">> {
+  ): Promise<Map<string, "pending" | "clean" | "infected" | "failed">> {
     if (!paths.length) return new Map();
     const rows = (await this.dataSource.query(
       `SELECT storage_path AS path, status
@@ -207,7 +282,7 @@ export class CandidateFileStorageService {
       [paths],
     )) as Array<{
       path: string;
-      status: "pending" | "clean" | "infected";
+      status: "pending" | "clean" | "infected" | "failed";
     }>;
     return new Map(rows.map(({ path, status }) => [path, status]));
   }
@@ -261,6 +336,7 @@ export class CandidateFileStorageService {
       `SELECT
          COUNT(*) FILTER (WHERE status = 'pending')::int AS "scanPending",
          COUNT(*) FILTER (WHERE status = 'infected')::int AS "scanInfected",
+         COUNT(*) FILTER (WHERE status = 'failed')::int AS "scanFailed",
          COUNT(*) FILTER (
            WHERE status = 'pending' AND attempts > 0
          )::int AS "scanRetries",
@@ -273,20 +349,16 @@ export class CandidateFileStorageService {
     )) as Array<{
       scanPending: number | string;
       scanInfected: number | string;
+      scanFailed: number | string;
       scanRetries: number | string;
       cleanupPending: number | string;
       cleanupHighAttempts: number | string;
     }>;
     const configured = Boolean(this.baseUrl && this.serviceKey);
-    let ready = false;
+    let bucketPrivate: boolean | null = null;
     if (configured) {
       try {
-        const response = await this.request(
-          `/bucket/${encodeURIComponent(this.bucket)}`,
-          { method: "GET" },
-          "check storage availability",
-        );
-        ready = response.ok;
+        bucketPrivate = await this.checkBucketPrivacy(true);
       } catch (error) {
         this.logger.warn(
           `Private file storage health check failed: ${
@@ -297,11 +369,13 @@ export class CandidateFileStorageService {
     }
     return {
       configured,
-      ready,
+      ready: bucketPrivate === true,
+      bucketPrivate,
       bucket: this.bucket,
       scans: {
         pending: Number(counts.scanPending),
         infected: Number(counts.scanInfected),
+        failed: Number(counts.scanFailed),
         retrying: Number(counts.scanRetries),
       },
       cleanup: {
@@ -357,6 +431,61 @@ export class CandidateFileStorageService {
         { cause: error },
       );
     }
+  }
+
+  private async assertPrivateBucket(): Promise<void> {
+    const bucketPrivate = await this.checkBucketPrivacy();
+    if (!bucketPrivate) {
+      throw new ServiceUnavailableException(
+        "Candidate file storage must use a private bucket. Check the Supabase bucket policy.",
+      );
+    }
+  }
+
+  private async checkBucketPrivacy(force = false): Promise<boolean> {
+    const cacheDurationMs = 60_000;
+    if (
+      !force &&
+      this.bucketIsPrivate !== null &&
+      Date.now() - this.bucketPrivacyCheckedAt < cacheDurationMs
+    ) {
+      return this.bucketIsPrivate;
+    }
+
+    const response = await this.request(
+      `/bucket/${encodeURIComponent(this.bucket)}`,
+      { method: "GET" },
+      "check private storage bucket policy",
+    );
+    if (!response.ok) {
+      throw new ServiceUnavailableException(
+        `Private file storage could not verify the bucket policy (HTTP ${response.status}).`,
+      );
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      throw new InternalServerErrorException(
+        "Private file storage returned an invalid bucket-policy response.",
+        { cause: error },
+      );
+    }
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      !("public" in payload) ||
+      typeof payload.public !== "boolean"
+    ) {
+      throw new InternalServerErrorException(
+        "Private file storage returned an invalid bucket-policy response.",
+      );
+    }
+
+    this.bucketIsPrivate = payload.public === false;
+    this.bucketPrivacyCheckedAt = Date.now();
+    return this.bucketIsPrivate;
   }
 
   private requireBaseUrl(): string {

@@ -11,6 +11,7 @@ function createCatalogService(initial = []) {
   const audits = [];
   const products = {
     findOneBy: async ({ key }) => productsByKey.get(key) || null,
+    findOne: async ({ where }) => productsByKey.get(where.key) || null,
     find: async () => [...productsByKey.values()],
     create: (product) => ({ ...product }),
     save: async (product) => {
@@ -20,6 +21,12 @@ function createCatalogService(initial = []) {
   };
   const service = Object.create(CandidatePremiumService.prototype);
   Object.assign(service, {
+    dataSource: {
+      transaction: async (callback) =>
+        callback({
+          getRepository: () => products,
+        }),
+    },
     products,
     audit: { record: async (event) => audits.push(event) },
   });

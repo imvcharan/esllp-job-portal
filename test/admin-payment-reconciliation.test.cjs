@@ -18,6 +18,7 @@ test("admin payment reconciliation combines recent paid ledgers without losing p
         {
           razorpayPaymentId: "pay_candidate",
           razorpayOrderId: "order_candidate",
+          invoiceId: "inv_candidate",
           amountPaise: 12345,
           currency: "INR",
           paymentStatus: "paid",
@@ -38,6 +39,10 @@ test("admin payment reconciliation combines recent paid ledgers without losing p
       },
     ],
   };
+  service.employerCommercialPayments = {
+    find: async () => [],
+    manager: { query: async () => [] },
+  };
 
   const result = await service.paymentReconciliation();
 
@@ -57,7 +62,7 @@ test("admin payment reconciliation combines recent paid ledgers without losing p
       source: "candidate_service",
       gatewayPaymentId: "pay_candidate",
       gatewayReferenceId: "order_candidate",
-      invoiceId: null,
+      invoiceId: "inv_candidate",
       amount: "123.45",
       currency: "INR",
       status: "captured",

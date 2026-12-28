@@ -2,6 +2,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Post,
@@ -22,6 +23,7 @@ export class CandidateSavedJobsController {
   constructor(private readonly savedJobsService: CandidateSavedJobsService) {}
 
   @Get()
+  @Header('Cache-Control', 'private, no-store')
   list(@CurrentUser() user: AuthenticatedUser) {
     return this.savedJobsService.list(user);
   }

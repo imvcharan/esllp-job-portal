@@ -73,4 +73,18 @@ export class CandidateDeletionRequest {
 
   @Column({ name: "completed_at", type: "timestamptz", nullable: true })
   completedAt!: Date | null;
+
+  @Column({ name: "processing_attempts", type: "integer", default: 0 })
+  processingAttempts!: number;
+
+  @Column({ name: "next_attempt_at", type: "timestamptz", nullable: true })
+  nextAttemptAt!: Date | null;
+
+  @Column({
+    name: "last_processing_error",
+    type: "varchar",
+    length: 100,
+    nullable: true,
+  })
+  lastProcessingError!: string | null;
 }

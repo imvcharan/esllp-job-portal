@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { AuditLog } from "../audit/audit-log.entity";
@@ -6,12 +6,17 @@ import { EmployerInterview } from "../employers/employer-interview.entity";
 import { EmployerOrganizationMember } from "../employers/organization-member.entity";
 import { EmployerOrganization } from "../employers/organization.entity";
 import { EmployerSubscriptionPayment } from "../employers/employer-subscription-payment.entity";
+import { EmployerCommercialOrder } from "../payments/employer-commercial-order.entity";
 import { Job } from "../jobs/job.entity";
 import { CandidateApplication } from "../users/candidate-application.entity";
 import { CandidateApplicationStatus } from "../users/candidate-application-status.entity";
 import { CandidatePremiumOrder } from "../users/candidate-premium-order.entity";
 import { User, UserRole } from "../users/user.entity";
+import { CandidateRecommendationFeedback } from "../users/candidate-recommendation-feedback.entity";
 import { PlatformConfigurationService } from "../platform-config/platform-configuration.service";
+import { EmployerCandidateMatchReview } from "../employers/employer-candidate-match-review.entity";
+import { Report, ReportStatus } from "../reports/report.entity";
+import { SupportCasesService } from "../support/support-cases.service";
 
 @Injectable()
 export class AdminInsightsService {
@@ -32,11 +37,20 @@ export class AdminInsightsService {
     private readonly memberships: Repository<EmployerOrganizationMember>,
     @InjectRepository(AuditLog)
     private readonly auditLogs: Repository<AuditLog>,
+    @InjectRepository(CandidateRecommendationFeedback)
+    private readonly recommendationFeedback: Repository<CandidateRecommendationFeedback>,
+    @InjectRepository(EmployerCandidateMatchReview)
+    private readonly candidateMatchReviews: Repository<EmployerCandidateMatchReview>,
     @InjectRepository(EmployerSubscriptionPayment)
     private readonly employerPayments: Repository<EmployerSubscriptionPayment>,
     @InjectRepository(CandidatePremiumOrder)
     private readonly candidatePayments: Repository<CandidatePremiumOrder>,
+    @InjectRepository(EmployerCommercialOrder)
+    private readonly employerCommercialPayments: Repository<EmployerCommercialOrder>,
+    @InjectRepository(Report)
+    private readonly reports: Repository<Report>,
     private readonly platformConfiguration: PlatformConfigurationService,
+    private readonly supportCases: SupportCasesService,
   ) {}
 
   async overview() {
@@ -56,6 +70,11 @@ export class AdminInsightsService {
       applicationsByJob,
       hiringMetrics,
       configuration,
+      matchingQuality,
+      pendingJobReviews,
+      pendingCompanyVerifications,
+      openReports,
+      supportCounts,
     ] = await Promise.all([
       this.jobs.countBy({ isActive: true }),
       this.jobs.count(),
@@ -141,6 +160,16 @@ export class AdminInsightsService {
         .getRawMany<{ jobId: number; count: string }>(),
       this.hiringMetrics(),
       this.platformConfiguration.get(),
+      this.matchingQuality(),
+      this.jobs.countBy({ moderationStatus: "pending_review" }),
+      this.organizations.countBy({ verificationStatus: "pending" }),
+      this.reports.count({
+        where: [
+          { status: ReportStatus.OPEN },
+          { status: ReportStatus.REVIEWING },
+        ],
+      }),
+      this.supportCases.dashboardCounts(),
     ]);
 
     const [candidateDelta, employerDelta] = await Promise.all([
@@ -160,6 +189,11 @@ export class AdminInsightsService {
         totalApplications,
         scheduledInterviews,
         organizations,
+        pendingJobReviews,
+        pendingCompanyVerifications,
+        openReports,
+        openSupportCases: supportCounts.openCases,
+        overdueSupportCases: supportCounts.overdueCases,
       },
       applicationsByStatus: applicationsByStatus.map((row) => ({
         status: row.status,
@@ -196,6 +230,91 @@ export class AdminInsightsService {
         count: Number(row.count),
       })),
       hiringMetrics,
+      matchingQuality,
+    };
+  }
+
+  async matchingQuality() {
+    const [feedback, raw, humanReview] = await Promise.all([
+      this.recommendationFeedback
+        .createQueryBuilder("feedback")
+        .select(
+          "COUNT(*) FILTER (WHERE feedback.helpful = true)",
+          "helpful",
+        )
+        .addSelect(
+          "COUNT(*) FILTER (WHERE feedback.helpful = false)",
+          "notHelpful",
+        )
+        .where("feedback.algorithm = :algorithm", { algorithm: "rules-v1" })
+        .andWhere("feedback.updatedAt >= now() - INTERVAL '30 days'")
+        .getRawOne<{
+          helpful?: string;
+          notHelpful?: string;
+        }>(),
+      this.auditLogs
+        .createQueryBuilder("audit")
+        .select(
+        "COUNT(*) FILTER (WHERE audit.action = 'employer.job_candidate_matches_viewed')",
+        "employerMatchViews",
+        )
+        .where("audit.action = :action", {
+          action: "employer.job_candidate_matches_viewed",
+        })
+        .andWhere("audit.createdAt >= now() - INTERVAL '30 days'")
+        .getRawOne<{
+          employerMatchViews?: string;
+        }>(),
+      this.candidateMatchReviews
+        .createQueryBuilder("review")
+        .select("COUNT(*)", "reviewCount")
+        .addSelect(
+          "COUNT(*) FILTER (WHERE review.decision = 'follow_up')",
+          "followUpCount",
+        )
+        .addSelect(
+          "COUNT(*) FILTER (WHERE review.decision = 'not_relevant')",
+          "notRelevantCount",
+        )
+        .addSelect(
+          "COUNT(*) FILTER (WHERE review.decision = 'reviewed')",
+          "reviewedCount",
+        )
+        .where("review.updatedAt >= now() - INTERVAL '30 days'")
+        .getRawOne<{
+          reviewCount?: string;
+          followUpCount?: string;
+          notRelevantCount?: string;
+          reviewedCount?: string;
+        }>(),
+    ]);
+    const helpful = Number(feedback?.helpful ?? 0);
+    const notHelpful = Number(feedback?.notHelpful ?? 0);
+    const feedbackCount = helpful + notHelpful;
+    return {
+      windowDays: 30,
+      candidateRecommendationFeedback: {
+        helpful,
+        notHelpful,
+        feedbackCount,
+        helpfulPercent:
+          feedbackCount > 0
+            ? Number(((helpful / feedbackCount) * 100).toFixed(1))
+            : null,
+      },
+      employerMatchResultViews: Number(raw?.employerMatchViews ?? 0),
+      humanMatchReviews: {
+        reviewCount: Number(humanReview?.reviewCount ?? 0),
+        followUpCount: Number(humanReview?.followUpCount ?? 0),
+        notRelevantCount: Number(humanReview?.notRelevantCount ?? 0),
+        reviewedCount: Number(humanReview?.reviewedCount ?? 0),
+      },
+      algorithm: "rules-v1",
+      automatedHiringDecisions: false,
+      fairnessEvaluation:
+        "Not measured from user feedback. No protected traits are collected for ranking; any demographic fairness audit requires a separately approved, privacy-reviewed evaluation.",
+      limitation:
+        "Feedback is voluntary and self-selected; it is a quality signal, not a representative accuracy or fairness measure.",
     };
   }
 
@@ -240,22 +359,42 @@ export class AdminInsightsService {
     };
   }
 
-  async companies() {
-    const [organizations, jobCounts, memberCounts] = await Promise.all([
-      this.organizations.find({ order: { createdAt: "DESC" } }),
-      this.jobs
+  async companies(page = 1, limit = 25, query?: string) {
+    const safePage = Math.min(1_000_000, Math.max(1, page));
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const search = query?.trim();
+    if (search && search.length > 120) {
+      throw new BadRequestException("Search must be 120 characters or fewer.");
+    }
+    const organizationsQuery = this.organizations
+      .createQueryBuilder("organization")
+      .orderBy("organization.createdAt", "DESC")
+      .addOrderBy("organization.id", "DESC")
+      .skip((safePage - 1) * safeLimit)
+      .take(safeLimit);
+    if (search) {
+      organizationsQuery.andWhere(
+        "(organization.name ILIKE :search OR organization.industry ILIKE :search OR CAST(organization.id AS text) = :idSearch)",
+        { search: `%${search}%`, idSearch: search },
+      );
+    }
+    const [organizations, total] = await organizationsQuery.getManyAndCount();
+    const ids = organizations.map((organization) => organization.id);
+    const [jobCounts, memberCounts] = ids.length
+      ? await Promise.all([
+          this.jobs
         .createQueryBuilder("job")
         .select("job.organizationId", "organizationId")
         .addSelect("COUNT(*)", "jobs")
         .addSelect("COUNT(*) FILTER (WHERE job.isActive = true)", "activeJobs")
-        .where("job.organizationId IS NOT NULL")
+        .where("job.organizationId IN (:...ids)", { ids })
         .groupBy("job.organizationId")
         .getRawMany<{
           organizationId: number;
           jobs: string;
           activeJobs: string;
         }>(),
-      this.memberships
+          this.memberships
         .createQueryBuilder("member")
         .select("member.organizationId", "organizationId")
         .addSelect("COUNT(*) FILTER (WHERE member.status = 'active')", "active")
@@ -269,14 +408,15 @@ export class AdminInsightsService {
           active: string;
           invited: string;
         }>(),
-    ]);
+        ])
+      : [[], []];
     const jobsByOrganization = new Map(
       jobCounts.map((row) => [Number(row.organizationId), row]),
     );
     const membersByOrganization = new Map(
       memberCounts.map((row) => [Number(row.organizationId), row]),
     );
-    return organizations.map((organization) => {
+    const items = organizations.map((organization) => {
       const jobs = jobsByOrganization.get(organization.id);
       const members = membersByOrganization.get(organization.id);
       return {
@@ -295,6 +435,7 @@ export class AdminInsightsService {
         invitedMembers: Number(members?.invited ?? 0),
       };
     });
+    return { items, total, page: safePage, limit: safeLimit };
   }
 
   async activity() {
@@ -423,7 +564,7 @@ export class AdminInsightsService {
   }
 
   async paymentReconciliation() {
-    const [candidateOrders, employerPayments] = await Promise.all([
+    const [candidateOrders, employerPayments, commercialOrders] = await Promise.all([
       this.candidatePayments.find({
         where: [
           { paymentStatus: "paid" },
@@ -437,12 +578,30 @@ export class AdminInsightsService {
         order: { paidAt: "DESC", id: "DESC" },
         take: 500,
       }),
+      this.employerCommercialPayments.find({
+        where: { paymentStatus: "paid" },
+        order: { paidAt: "DESC", id: "DESC" },
+        take: 500,
+      }),
     ]);
+    const commercialRefundRows = (await this.employerCommercialPayments.manager.query(
+      `SELECT payment_reference AS "paymentReference",
+              COALESCE(SUM(amount_paise) FILTER (WHERE status = 'processed'), 0)::text AS "refundedAmountPaise"
+       FROM payment_refunds
+       WHERE payment_source = 'commercial'
+       GROUP BY payment_reference`,
+    )) as Array<{ paymentReference: string; refundedAmountPaise: string }>;
+    const commercialRefunds = new Map(
+      commercialRefundRows.map((refund) => [
+        refund.paymentReference,
+        BigInt(refund.refundedAmountPaise),
+      ]),
+    );
     const candidateItems = candidateOrders.map((order) => ({
       source: "candidate_service" as const,
       gatewayPaymentId: order.razorpayPaymentId,
       gatewayReferenceId: order.razorpayOrderId,
-      invoiceId: null,
+      invoiceId: order.invoiceId,
       amount: paiseToAmount(String(order.amountPaise)),
       currency: order.currency,
       status: !order.razorpayPaymentId
@@ -463,7 +622,24 @@ export class AdminInsightsService {
       status: "captured",
       paidAt: payment.paidAt.toISOString(),
     }));
-    const items = [...candidateItems, ...employerItems]
+    const commercialItems = commercialOrders.map((order) => ({
+      source: "employer_commercial" as const,
+      gatewayPaymentId: order.razorpayPaymentId,
+      gatewayReferenceId: order.razorpayOrderId,
+      invoiceId: order.invoiceId,
+      amount: paiseToAmount(String(order.amountPaise)),
+      currency: order.currency,
+      status: !order.razorpayPaymentId
+        ? "missing_payment_id"
+        : (commercialRefunds.get(order.razorpayPaymentId) ?? 0n) >=
+            BigInt(order.amountPaise)
+          ? "refunded"
+          : (commercialRefunds.get(order.razorpayPaymentId) ?? 0n) > 0n
+            ? "partially_refunded"
+            : "captured",
+      paidAt: order.paidAt?.toISOString() ?? null,
+    }));
+    const items = [...candidateItems, ...employerItems, ...commercialItems]
       .sort((left, right) =>
         (right.paidAt ?? "").localeCompare(left.paidAt ?? ""),
       )

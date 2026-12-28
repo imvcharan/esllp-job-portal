@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  IsArray,
   IsDateString,
   IsBoolean,
   IsEnum,
@@ -8,7 +10,7 @@ import {
   MaxLength,
   MinLength,
 } from "class-validator";
-import { ContentType } from "../content-entry.entity";
+import { BannerPlacement, ContentType } from "../content-entry.entity";
 
 export class CreateContentEntryDto {
   @IsEnum(ContentType)
@@ -36,6 +38,23 @@ export class CreateContentEntryDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(80)
+  category?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  authorName?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(50, { each: true })
+  tags?: string[];
+
+  @IsOptional()
+  @IsString()
   @MaxLength(200)
   seoTitle?: string | null;
 
@@ -43,6 +62,30 @@ export class CreateContentEntryDto {
   @IsString()
   @MaxLength(300)
   seoDescription?: string | null;
+
+  @IsOptional()
+  @IsEnum(BannerPlacement)
+  bannerPlacement?: BannerPlacement | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  imageUrl?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  imageAlt?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  ctaLabel?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  ctaUrl?: string | null;
 
   @IsOptional()
   @IsBoolean()

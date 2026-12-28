@@ -3,6 +3,12 @@ const { test } = require("node:test");
 const {
   CandidateInterviewsService,
 } = require("../dist/users/candidate-interviews.service.js");
+const {
+  EmployerInterviewParticipant,
+} = require("../dist/employers/employer-interview-participant.entity.js");
+const {
+  EmployerInterview,
+} = require("../dist/employers/employer-interview.entity.js");
 
 test("candidate interview list is scoped to the signed-in candidate and excludes employer notes", async () => {
   const conditions = [];
@@ -10,6 +16,8 @@ test("candidate interview list is scoped to the signed-in candidate and excludes
     id: 12,
     startsAt: new Date("2026-12-01T10:00:00Z"),
     durationMinutes: 45,
+    roundName: "Technical interview",
+    roundNumber: 2,
     location: "Video call",
     meetingUrl: "https://meet.example.test/room",
     status: "scheduled",
@@ -34,16 +42,31 @@ test("candidate interview list is scoped to the signed-in candidate and excludes
     addOrderBy() {
       return this;
     },
-    getMany: async () => [interview],
+    skip(value) {
+      this.offset = value;
+      return this;
+    },
+    take(value) {
+      this.pageSize = value;
+      return this;
+    },
+    getManyAndCount: async () => [[interview], 3],
   };
   const service = new CandidateInterviewsService({
     createQueryBuilder: () => query,
   });
-  const result = await service.listForCandidate({ id: 7 });
+  const result = await service.listForCandidate({ id: 7 }, 2, 1);
 
   assert.deepEqual(conditions[0].values, { userId: 7 });
   assert.equal(result.items[0].job.title, "Engineer");
   assert.equal(result.items[0].meetingUrl, interview.meetingUrl);
+  assert.equal(result.items[0].roundName, "Technical interview");
+  assert.equal(result.items[0].roundNumber, 2);
+  assert.equal(result.page, 2);
+  assert.equal(result.limit, 1);
+  assert.equal(result.total, 3);
+  assert.equal(result.maxPage, 3);
+  assert.equal(result.hasMore, true);
   assert.equal("notes" in result.items[0], false);
 });
 
@@ -85,13 +108,16 @@ test("candidate interview responses lock the interview and notify only once", as
   };
   const notificationRepository = {
     create: (entity) => entity,
-    save: async (entity) => notifications.push(entity),
+    save: async (entities) => notifications.push(...[].concat(entities)),
+  };
+  const participantRepository = {
+    find: async () => [{ interviewId: 12, userId: 10 }],
   };
   const manager = {
     getRepository(entity) {
-      return entity.name === "EmployerInterview"
-        ? interviewRepository
-        : notificationRepository;
+      if (entity === EmployerInterview) return interviewRepository;
+      if (entity === EmployerInterviewParticipant) return participantRepository;
+      return notificationRepository;
     },
   };
   const service = new CandidateInterviewsService({
@@ -104,16 +130,32 @@ test("candidate interview responses lock the interview and notify only once", as
     await service.respond(
       { id: 7, displayName: "Candidate", email: "candidate@example.test" },
       12,
-      { response: "accepted" },
+      {
+        response: "reschedule_requested",
+        note: "Tuesday after 2 PM in Asia/Kolkata",
+      },
     ),
-    { success: true, response: "accepted" },
+    { success: true, response: "reschedule_requested" },
   );
   assert.equal(lockMode, "pessimistic_write");
-  assert.equal(interview.candidateResponse, "accepted");
-  assert.equal(notifications.length, 1);
+  assert.equal(interview.candidateResponse, "reschedule_requested");
+  assert.equal(
+    interview.candidateResponseNote,
+    "Tuesday after 2 PM in Asia/Kolkata",
+  );
+  assert.equal(notifications.length, 2);
+  assert.deepEqual(
+    notifications.map(({ userId }) => userId),
+    [9, 10],
+  );
+  assert.match(notifications[0].message, /Tuesday after 2 PM/);
 
-  await service.respond({ id: 7 }, 12, { response: "accepted" });
-  assert.equal(notifications.length, 1);
+  await service.respond(
+    { id: 7 },
+    12,
+    { response: "reschedule_requested" },
+  );
+  assert.equal(notifications.length, 2);
   await assert.rejects(
     service.respond({ id: 7 }, 12, { response: "declined" }),
     /already responded/,

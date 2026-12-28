@@ -68,6 +68,7 @@
     .auth-card .form-row input:focus { border-color: var(--teal); outline: 3px solid rgba(17, 123, 120, .13); }
     .auth-card .auth-submit { width: 100%; min-height: 48px; margin-top: 12px; font-size: 14px; font-weight: 700; }
     .auth-error { min-height: 20px; margin: 10px 0 0; color: #be4658; font-size: 13px; }
+    .auth-captcha { min-height: 78px; margin-top: 8px; overflow: hidden; }
     .auth-footnote { margin-top: 18px; padding-top: 14px; border-top: 1px solid #f0f2f5; color: #667286; font-size: 12px; line-height: 1.6; }
     .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 30; display: flex; width: 248px; flex-direction: column; padding: 24px 16px 17px; color: #d9e2ec; background: var(--navy); }
     .brand { display: flex; align-items: center; gap: 11px; padding: 0 11px 26px; color: #fff; font: 800 21px/1 "Manrope", sans-serif; letter-spacing: -.07em; }
@@ -528,14 +529,27 @@
 <body>
   <a class="skip-link" href="#admin-main">Skip to main content</a>
   <div class="auth-gate" id="auth-gate">
-    <form class="auth-card" id="admin-login-form" novalidate>
+    <section class="auth-card" id="admin-auth-card" aria-labelledby="admin-auth-heading">
       <a class="auth-brand" href="/"><span class="brand-mark">e.</span> esllp <span style="color:#8994a3;font:500 10px 'DM Sans',sans-serif;letter-spacing:0">ADMIN</span></a>
-      <h1>Welcome back</h1>
-      <p>Use the shared sign-in flow to complete CAPTCHA and, for superadmins, authenticator MFA.</p>
-      <a class="button button-primary auth-submit" href="/#sign-in">Continue to secure sign in <span aria-hidden="true">→</span></a>
-      <p class="auth-error" id="auth-error" role="alert"></p>
-      <div class="auth-footnote">For first-time setup, use the one-time <a href="/setup-superadmin/">superadmin setup page</a>. Job, account, organization, application, and activity data load from protected APIs after sign-in.</div>
-    </form>
+      <h1 id="admin-auth-heading">Admin sign in</h1>
+      <p id="admin-auth-description">Sign in with a staff, admin, or superadmin account. CAPTCHA is required when configured; superadmins must complete authenticator MFA.</p>
+      <p class="auth-error" id="auth-error" role="alert" aria-live="assertive"></p>
+      <div id="admin-auth-content">
+        <form id="admin-login-form" novalidate>
+          <div class="form-row">
+            <label for="admin-login-email">Email address</label>
+            <input id="admin-login-email" name="email" type="email" autocomplete="username" maxlength="254" required>
+          </div>
+          <div class="form-row">
+            <label for="admin-login-password">Password</label>
+            <input id="admin-login-password" name="password" type="password" autocomplete="current-password" maxlength="72" required>
+          </div>
+          <div class="auth-captcha" id="admin-recaptcha-container"></div>
+          <button class="button button-primary auth-submit" id="admin-login-submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
+        </form>
+      </div>
+      <div class="auth-footnote"><a href="/#forgot-password">Forgot your password?</a><br>First-time superadmin setup is separate and available only once. Use the one-time <a href="/setup-superadmin/">superadmin setup page</a>. Admin data loads only after an authorized sign-in.</div>
+    </section>
   </div>
   <div class="app" id="admin-app">
     <aside class="sidebar" id="sidebar" aria-label="Admin sidebar">
@@ -543,25 +557,26 @@
       <div class="nav-label">Workspace</div>
       <nav class="nav-list" aria-label="Workspace pages">
         <a class="nav-link active" href="#overview" data-view="overview"><span class="nav-icon">▦</span><span class="nav-text">Overview</span></a>
-        <a class="nav-link" href="#jobs" data-view="jobs"><span class="nav-icon">▤</span><span class="nav-text">Job listings</span></a>
-        <a class="nav-link" href="#reports" data-view="reports"><span class="nav-icon">⚑</span><span class="nav-text">Reports</span></a>
-        <a class="nav-link" href="#content" data-view="content"><span class="nav-icon">▧</span><span class="nav-text">Website content</span></a>
+        <a class="nav-link" href="#jobs" data-view="jobs" data-admin-permission="jobs"><span class="nav-icon">▤</span><span class="nav-text">Job listings</span></a>
+        <a class="nav-link" href="#reports" data-view="reports" data-admin-permission="reports"><span class="nav-icon">⚑</span><span class="nav-text">Reports</span></a>
+        <a class="nav-link" href="#support" data-view="support" data-admin-permission="support"><span class="nav-icon">?</span><span class="nav-text">Support cases</span></a>
+        <a class="nav-link" href="#content" data-view="content" data-admin-permission="content"><span class="nav-icon">▧</span><span class="nav-text">Website content</span></a>
         <a class="nav-link" href="#candidates" data-view="candidates"><span class="nav-icon">♙</span><span class="nav-text">Candidates</span></a>
-        <a class="nav-link" href="#companies" data-view="companies"><span class="nav-icon">▣</span><span class="nav-text">Companies</span></a>
-        <a class="nav-link" href="#analytics" data-view="analytics"><span class="nav-icon">⌁</span><span class="nav-text">Analytics</span></a>
+        <a class="nav-link" href="#companies" data-view="companies" data-admin-permission="employers"><span class="nav-icon">▣</span><span class="nav-text">Companies</span></a>
+        <a class="nav-link" href="#analytics" data-view="analytics" data-admin-permission="analytics"><span class="nav-icon">⌁</span><span class="nav-text">Analytics</span></a>
       </nav>
       <div class="nav-label" style="margin-top:26px">Manage</div>
       <nav class="nav-list" aria-label="Management pages">
         <a class="nav-link superadmin-only" href="#users" data-view="users" hidden><span class="nav-icon">♙</span><span class="nav-text">User accounts</span></a>
         <a class="nav-link superadmin-only" href="#privacy" data-view="privacy" hidden><span class="nav-icon">⌑</span><span class="nav-text">Privacy requests</span></a>
-        <a class="nav-link superadmin-only" href="#candidate-premium" data-view="candidate-premium" hidden><span class="nav-icon">₹</span><span class="nav-text">Candidate services</span></a>
+        <a class="nav-link" href="#candidate-premium" data-view="candidate-premium" data-admin-permission="billing" hidden><span class="nav-icon">₹</span><span class="nav-text">Candidate services</span></a>
         <a class="nav-link superadmin-only" href="#razorpay-config" data-view="razorpay-config" hidden><span class="nav-icon">◈</span><span class="nav-text">Razorpay settings</span></a>
         <a class="nav-link superadmin-only" href="#twilio-config" data-view="twilio-config" hidden><span class="nav-icon" aria-hidden="true">☎</span><span class="nav-text">SMS settings</span></a>
         <a class="nav-link superadmin-only" href="#platform-configuration" data-view="platform-configuration" hidden><span class="nav-icon">⚙</span><span class="nav-text">Platform controls</span></a>
         <a class="nav-link superadmin-only" href="#notification-templates" data-view="notification-templates" hidden><span class="nav-icon">✉</span><span class="nav-text">Email templates</span></a>
         <a class="nav-link superadmin-only" href="#audit" data-view="audit" hidden><span class="nav-icon">◷</span><span class="nav-text">Audit log</span></a>
-        <a class="nav-link admin-only" href="#activity" data-view="activity" hidden><span class="nav-icon">◷</span><span class="nav-text">Recent activity</span></a>
-        <a class="nav-link admin-only" href="#background-jobs" data-view="background-jobs" hidden><span class="nav-icon">⚙</span><span class="nav-text">Background jobs</span></a>
+        <a class="nav-link admin-only" href="#activity" data-view="activity" data-admin-permission="analytics" hidden><span class="nav-icon">◷</span><span class="nav-text">Recent activity</span></a>
+        <a class="nav-link admin-only" href="#background-jobs" data-view="background-jobs" data-admin-permission="operations" hidden><span class="nav-icon">⚙</span><span class="nav-text">Background jobs</span></a>
         <a class="nav-link" href="#settings" data-view="settings"><span class="nav-icon">⚙</span><span class="nav-text">Account security</span></a>
         <a class="nav-link" href="mailto:hello@esllp.in?subject=esllp%20portal%20support"><span class="nav-icon">?</span><span class="nav-text">Help center</span></a>
       </nav>
@@ -592,8 +607,17 @@
             <article class="stat-card"><div class="stat-top"><span>Registered accounts</span><span class="stat-icon">♙</span></div><div class="stat-value" data-metric="total-users">—</div><div class="stat-note" data-metric-note="total-users">Loading live account records</div></article>
             <article class="stat-card"><div class="stat-top"><span>Applications</span><span class="stat-icon">♙</span></div><div class="stat-value" data-metric="total-applications">—</div><div class="stat-note" data-metric-note="total-applications">Loading live application records</div></article>
             <article class="stat-card"><div class="stat-top"><span>Scheduled interviews</span><span class="stat-icon">◷</span></div><div class="stat-value" data-metric="scheduled-interviews">—</div><div class="stat-note" data-metric-note="scheduled-interviews">Loading live interview records</div></article>
+            <article class="stat-card"><div class="stat-top"><span>Jobs awaiting review</span><span class="stat-icon">!</span></div><div class="stat-value" data-metric="pending-job-reviews">—</div><div class="stat-note"><a href="#jobs" data-view-link="jobs">Review job queue →</a></div></article>
+            <article class="stat-card"><div class="stat-top"><span>Open reports</span><span class="stat-icon">⚑</span></div><div class="stat-value" data-metric="open-reports">—</div><div class="stat-note"><a href="#reports" data-view-link="reports">Review reports →</a></div></article>
+            <article class="stat-card"><div class="stat-top"><span>Company verifications</span><span class="stat-icon">✓</span></div><div class="stat-value" data-metric="pending-company-verifications">—</div><div class="stat-note"><a href="#companies" data-view-link="companies">Review companies →</a></div></article>
+            <article class="stat-card"><div class="stat-top"><span>Support cases overdue</span><span class="stat-icon">◷</span></div><div class="stat-value" data-metric="overdue-support-cases">—</div><div class="stat-note"><a href="#support" data-view-link="support">Open support queue →</a></div></article>
           </div>
           <p class="demo-note error" id="overview-load-error" role="alert" hidden></p>
+          <article class="panel superadmin-only" id="dashboard-sales-panel" hidden style="margin-top:15px">
+            <div class="panel-head"><div><h2>Sales snapshot</h2><p>All-time net captured payments after processed refunds; separate currencies are not combined.</p></div><button class="button" type="button" data-refresh-dashboard-sales>↻&nbsp; Refresh sales</button></div>
+            <div class="stats-grid"><div><strong>Candidate services (INR)</strong><p id="dashboard-candidate-sales">Loading…</p></div><div><strong>Employer subscriptions</strong><p id="dashboard-employer-sales">Loading…</p></div></div>
+            <p class="demo-note error" id="dashboard-sales-error" role="alert" hidden></p>
+          </article>
           <div class="analytics-grid">
             <article class="panel admin-only" hidden>
               <div class="panel-head"><div><h2>Applications by week</h2><p>Weekly application volume from live records</p></div></div>
@@ -628,9 +652,10 @@
           </div>
           <article class="panel table-panel" style="margin-top:15px">
             <div class="panel-title-row"><h2>All listings</h2><button class="button" type="button" data-export>↓&nbsp; Export CSV</button></div>
-            <div class="table-toolbar"><input class="table-search page-filter" type="search" placeholder="⌕  Search jobs…" aria-label="Search jobs"><select class="select" id="jobs-status-filter"><option value="all">All statuses</option><option value="active">Active</option><option value="expired">Expired</option><option value="draft">Draft</option><option value="pending_review">Pending review</option><option value="rejected">Rejected</option><option value="paused">Paused</option><option value="closed">Closed</option></select><select class="select" id="jobs-company-filter"><option value="all">All companies</option></select></div>
+            <div class="table-toolbar"><input class="table-search page-filter" type="search" placeholder="⌕  Search jobs…" aria-label="Search jobs"><select class="select" id="jobs-status-filter"><option value="all">All statuses</option><option value="active">Active</option><option value="expired">Expired</option><option value="draft">Draft</option><option value="pending_review">Pending review</option><option value="rejected">Rejected</option><option value="paused">Paused</option><option value="closed">Closed</option></select><input class="table-search" id="jobs-company-filter" type="search" placeholder="Company" aria-label="Filter by company"></div>
             <div class="table-wrap"><table class="jobs-table"><thead><tr><th>Job title</th><th>Company</th><th>Location</th><th>Salary</th><th>Openings</th><th>Deadline</th><th>Applications</th><th>Status</th><th>Posted</th><th>Actions</th></tr></thead><tbody class="filterable" id="jobs-table-body"></tbody></table></div>
             <p class="operation-feedback" id="jobs-action-feedback" role="status" aria-live="polite" hidden></p>
+            <div class="table-toolbar"><span id="jobs-page-summary">Loading jobs…</span><button class="button" id="jobs-prev" type="button">← Previous</button><button class="button" id="jobs-next" type="button">Next →</button></div>
           </article>
           <div class="demo-note" id="jobs-data-note" hidden></div>
         </section>
@@ -654,32 +679,74 @@
           <div class="demo-note" id="reports-data-note" hidden></div>
         </section>
 
+        <section class="view" id="view-support" data-title="Support cases">
+          <div class="page-heading"><div><div class="page-eyebrow">Customer care</div><h1>Support cases</h1><p>Handle account, job-listing, employer-workspace, and billing requests. Internal notes are visible only to staff.</p></div><div class="heading-actions"><button class="button" type="button" data-refresh-support>↻&nbsp; Refresh</button></div></div>
+          <div class="table-toolbar"><select class="select" id="support-status-filter"><option value="">All active and resolved</option><option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting_for_user">Waiting for user</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select><span id="support-page-summary">Loading support cases…</span><button class="button" id="support-prev" type="button">← Previous</button><button class="button" id="support-next" type="button">Next →</button></div>
+          <div class="lower-grid">
+            <article class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Case</th><th>Requester</th><th>Category</th><th>Priority</th><th>Status</th><th>Updated</th></tr></thead><tbody id="support-cases-body"></tbody></table></div><p class="demo-note" id="support-cases-error" role="alert" hidden></p></article>
+            <article class="panel" id="support-case-detail"><p>Select a support case to review its conversation.</p></article>
+          </div>
+        </section>
+
         <section class="view" id="view-content" data-title="Website content">
           <div class="page-heading">
-            <div><div class="page-eyebrow">Content management</div><h1>Website content</h1><p>Create public pages, FAQs, blog posts, and banners. Content is plain text; HTML is never rendered. Publish only content approved for public release.</p></div>
+            <div><div class="page-eyebrow">Content management</div><h1>Website content</h1><p>Create public pages, FAQs, blog posts, and banners. Content is plain text; HTML is never rendered. Authors request review; a different staff reviewer must approve before publication. Scheduled content stays hidden until its publish time.</p></div>
             <div class="heading-actions"><button class="button" type="button" data-refresh-content>↻&nbsp; Refresh</button></div>
           </div>
+          <article class="panel">
+            <div class="panel-title-row"><h2>Global SEO defaults</h2></div>
+            <form id="content-seo-form">
+              <div class="form-row"><label for="seo-site-title">Site title</label><input id="seo-site-title" name="siteTitle" required maxlength="200"></div>
+              <div class="form-row"><label for="seo-site-description">Site description</label><textarea id="seo-site-description" name="siteDescription" required maxlength="300" rows="2"></textarea></div>
+              <div class="form-row"><label for="seo-default-title">Default SEO title</label><input id="seo-default-title" name="defaultSeoTitle" required maxlength="200"></div>
+              <div class="form-row"><label for="seo-default-description">Default SEO description</label><textarea id="seo-default-description" name="defaultSeoDescription" required maxlength="300" rows="2"></textarea></div>
+              <p class="form-feedback" id="content-seo-feedback" role="status" aria-live="polite"></p>
+              <div class="modal-actions"><button class="button button-primary" type="submit">Save SEO defaults</button></div>
+            </form>
+          </article>
           <div class="lower-grid">
             <article class="panel">
               <div class="panel-title-row"><h2 id="content-form-title">Create content</h2><button class="button" type="button" data-content-reset>＋&nbsp; New item</button></div>
               <form id="content-entry-form">
                 <input type="hidden" name="id">
                 <div class="form-row"><label for="content-type">Content type</label><select class="select" id="content-type" name="type" required><option value="page">Public page</option><option value="faq">FAQ item</option><option value="blog">Blog post</option><option value="banner">Banner</option></select></div>
-                <div class="form-row"><label for="content-slug">URL slug</label><input id="content-slug" name="slug" required maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="about-us"><small>Public pages and blog posts can be opened at #content/your-slug.</small></div>
+                <div class="form-row"><label for="content-slug">URL slug</label><input id="content-slug" name="slug" required maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="about-us"><small>Pages and blog posts use /pages/your-slug. The reserved page slugs about, contact, privacy, and terms use their root URLs and cannot be changed.</small></div>
                 <div class="form-row"><label for="content-title">Title / question</label><input id="content-title" name="title" required maxlength="200"></div>
                 <div class="form-row"><label for="content-summary">Summary</label><textarea id="content-summary" name="summary" maxlength="600" rows="2"></textarea></div>
                 <div class="form-row"><label for="content-body">Body / answer</label><textarea id="content-body" name="body" required maxlength="50000" rows="9"></textarea></div>
+                <div class="form-row"><label for="content-category">Resource category</label><input id="content-category" name="category" maxlength="80" placeholder="Career advice"></div>
+                <div class="form-row"><label for="content-author-name">Displayed author</label><input id="content-author-name" name="authorName" maxlength="120"></div>
+                <div class="form-row"><label for="content-tags">Tags</label><input id="content-tags" name="tags" maxlength="1200" placeholder="interviews, job search"><small>Comma-separated; up to 20 tags, 50 characters each.</small></div>
                 <div class="form-row"><label for="content-seo-title">SEO title</label><input id="content-seo-title" name="seoTitle" maxlength="200"></div>
                 <div class="form-row"><label for="content-seo-description">SEO description</label><textarea id="content-seo-description" name="seoDescription" maxlength="300" rows="2"></textarea></div>
-                <label class="form-row form-row-toggle"><span class="toggle-label"><input type="checkbox" name="isPublished"> Published and visible publicly</span></label>
-                <div class="form-row"><label for="content-publish-at">Publish at</label><input id="content-publish-at" name="publishAt" type="datetime-local" disabled><small>Choose a future local time to schedule publication. Leave blank to publish immediately.</small></div>
+                <fieldset id="content-banner-fields" hidden>
+                  <legend>Banner details</legend>
+                  <div class="form-row"><label for="content-banner-placement">Placement</label><select class="select" id="content-banner-placement" name="bannerPlacement"><option value="">Choose placement</option><option value="home_hero">Home hero</option><option value="home_inline">Home inline</option><option value="jobs_header">Jobs header</option><option value="candidate_dashboard">Candidate dashboard</option><option value="employer_dashboard">Employer dashboard</option></select></div>
+                  <div class="form-row"><label for="content-image-url">Image URL</label><input id="content-image-url" name="imageUrl" maxlength="2048" placeholder="https://… or /assets/banner.webp"></div>
+                  <div class="form-row"><label for="content-image-alt">Image alt text</label><input id="content-image-alt" name="imageAlt" maxlength="300" placeholder="Describe the image"></div>
+                  <div class="form-row"><label for="content-cta-label">CTA label</label><input id="content-cta-label" name="ctaLabel" maxlength="100"></div>
+                  <div class="form-row"><label for="content-cta-url">CTA destination</label><input id="content-cta-url" name="ctaUrl" maxlength="2048" placeholder="https://… or /jobs"></div>
+                  <small>Only HTTP(S) or site-relative URLs are accepted. Scheduling does not make the banner or its links public early.</small>
+                </fieldset>
+                <div class="form-row"><label for="content-publish-at">Publish at (approved content)</label><input id="content-publish-at" name="publishAt" type="datetime-local"><small>Choose a future local time to schedule publication, or leave blank to publish now.</small></div>
+                <article class="panel" id="content-entry-preview" hidden aria-live="polite">
+                  <div class="panel-head"><div><h2 data-preview-title>Preview</h2><p data-preview-meta></p></div></div>
+                  <p data-preview-summary></p>
+                  <div data-preview-body style="white-space:pre-wrap"></div>
+                </article>
                 <p class="form-feedback" id="content-entry-feedback" role="status" aria-live="polite"></p>
-                <div class="modal-actions"><button class="button button-primary" type="submit">Save content</button></div>
+                <div class="modal-actions"><button class="button" type="button" data-content-preview>Preview</button><button class="button button-primary" type="submit">Save draft</button><button class="button" type="button" data-submit-review hidden>Request review</button><button class="button button-primary" type="button" data-publish-approved hidden>Publish approved</button></div>
               </form>
             </article>
             <article class="panel table-panel">
               <div class="panel-title-row"><h2>All content</h2></div>
-              <div class="table-wrap"><table><thead><tr><th>Title</th><th>Type</th><th>Slug</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead><tbody id="content-table-body"></tbody></table></div>
+              <div class="table-toolbar">
+                <input class="table-search" id="content-search" type="search" maxlength="120" placeholder="Search title, slug, body" aria-label="Search content">
+                <select class="select" id="content-type-filter" aria-label="Filter content type"><option value="">All types</option><option value="page">Pages</option><option value="faq">FAQs</option><option value="blog">Blog</option><option value="banner">Banners</option></select>
+                <select class="select" id="content-status-filter" aria-label="Filter review status"><option value="">All statuses</option><option value="draft">Draft</option><option value="in_review">In review</option><option value="approved">Approved</option><option value="published">Published</option></select>
+              </div>
+              <div class="table-wrap"><table><thead><tr><th>Title</th><th>Type</th><th>Slug</th><th>Status</th><th>Author ID</th><th>Reviewer ID</th><th>Updated</th><th>Actions</th></tr></thead><tbody id="content-table-body"></tbody></table></div>
+              <div class="table-toolbar"><span id="content-pagination-label"></span><button class="button" type="button" data-content-page="-1">Previous</button><button class="button" type="button" data-content-page="1">Next</button></div>
               <p class="demo-note" id="content-data-note" hidden></p>
             </article>
           </div>
@@ -688,7 +755,7 @@
 
         <section class="view" id="view-privacy" data-title="Privacy requests">
           <div class="page-heading">
-            <div><div class="page-eyebrow">Superadmin controls</div><h1>Privacy requests</h1><p>Review candidate account deletion requests. This workflow records review only; it does not delete accounts or retained hiring records.</p></div>
+            <div><div class="page-eyebrow">Superadmin controls</div><h1>Privacy requests</h1><p>Approve requests to schedule candidate account anonymization after the configured retention period, or defer them with a note. Candidates can cancel before processing; required hiring and payment records are retained in anonymized form.</p></div>
             <div class="heading-actions"><button class="button" type="button" data-refresh-privacy>↻&nbsp; Refresh</button></div>
           </div>
           <article class="panel table-panel">
@@ -742,13 +809,66 @@
             <div class="table-wrap"><table><thead><tr><th>Month (IST)</th><th>Currency</th><th>Captured charges</th><th>Net amount</th></tr></thead><tbody id="employer-revenue-months-body"></tbody></table></div>
           </article>
           <article class="panel table-panel" style="margin-top:15px">
+            <div class="panel-title-row"><h2>Employer one-time product catalog</h2></div>
+            <p class="demo-note">New employer product prices start disabled and unset. Configure and review each INR price before enabling checkout. Featured prices are per day; taxes must be configured with the payment provider.</p>
+            <div class="table-wrap"><table><thead><tr><th>Product</th><th>Description</th><th>Price (INR)</th><th>Available</th><th>Action</th></tr></thead><tbody id="employer-commercial-products-body"></tbody></table></div>
+          </article>
+          <article class="panel table-panel" style="margin-top:15px">
+            <div class="panel-title-row"><h2>Employer one-time revenue</h2></div>
+            <p class="demo-note">Captured Razorpay orders less processed refunds. These are cash collections, not a profitability report; gateway fees and taxes are excluded.</p>
+            <div class="panel-title-row"><h3>By product</h3></div>
+            <div class="table-wrap"><table><thead><tr><th>Product</th><th>Currency</th><th>Captured orders</th><th>Gross</th><th>Refunded</th><th>Net</th></tr></thead><tbody id="employer-commercial-revenue-products-body"></tbody></table></div>
+            <div class="panel-title-row"><h3>Monthly net · last 12 months</h3></div>
+            <div class="table-wrap"><table><thead><tr><th>Month (IST)</th><th>Currency</th><th>Captured orders</th><th>Net</th></tr></thead><tbody id="employer-commercial-revenue-months-body"></tbody></table></div>
+          </article>
+          <article class="panel table-panel" style="margin-top:15px">
+            <div class="panel-title-row"><h2>Captured orders needing fulfillment recovery</h2></div>
+            <p class="demo-note">Retry only after reviewing the recorded issue. Retries are idempotent; stale interrupted fulfillment claims are also listed for recovery.</p>
+            <div class="table-wrap"><table><thead><tr><th>Updated</th><th>Company</th><th>Product</th><th>Paid</th><th>Payment ID</th><th>Status / note</th><th>Action</th></tr></thead><tbody id="employer-commercial-recovery-body"></tbody></table></div>
+          </article>
+          <article class="panel table-panel" style="margin-top:15px">
+            <div class="panel-title-row"><h2>Employer branding, agency, hiring and enterprise requests</h2></div>
+            <p class="demo-note">Quote and fulfillment requests are tracked separately from captured revenue. Accepting a quote records customer approval; payment and delivery must still be handled through the approved commercial process.</p>
+            <div class="table-wrap"><table><thead><tr><th>Submitted</th><th>Company / requester</th><th>Request</th><th>Details</th><th>Status</th><th>Quote &amp; expiry</th><th>Customer note</th><th>Internal note</th><th>Action</th></tr></thead><tbody id="employer-commercial-requests-body"></tbody></table></div>
+          </article>
+          <article class="panel table-panel" style="margin-top:15px">
             <div class="panel-title-row"><h2>Payment reconciliation</h2><button class="button" type="button" data-export-payment-reconciliation>Export latest 500 CSV</button></div>
-            <p class="demo-note">Captured candidate-service and employer-subscription ledger entries, including gateway payment/reference IDs and invoice IDs where available. This is a local-ledger view, not a live gateway reconciliation; refunds, taxes and older employer charges are not included.</p>
-            <div class="table-wrap"><table><thead><tr><th>Paid at</th><th>Source</th><th>Gateway payment ID</th><th>Order / subscription ID</th><th>Invoice ID</th><th>Amount</th><th>Status</th></tr></thead><tbody id="payment-reconciliation-body"></tbody></table></div>
+            <p class="demo-note">Compare a local payment with the live Razorpay payment record. Reconciliation is read-only and records discrepancies for follow-up.</p>
+            <form id="payment-live-reconciliation-form" class="inline-form">
+              <label>Payment source<select name="paymentSource" required><option value="candidate">Candidate service</option><option value="employer">Employer subscription</option><option value="commercial">Employer one-time purchase</option></select></label>
+              <label>Payment or order reference<input name="reference" maxlength="100" required></label>
+              <button class="button button-primary" type="submit">Reconcile with Razorpay</button>
+              <p id="payment-live-reconciliation-feedback" class="form-feedback" role="status" aria-live="polite"></p>
+            </form>
+            <div class="table-wrap"><table><thead><tr><th>Paid at</th><th>Source</th><th>Gateway payment ID</th><th>Order / subscription ID</th><th>Invoice ID</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead><tbody id="payment-reconciliation-body"></tbody></table></div>
             <div class="table-toolbar"><span id="payment-reconciliation-summary">Loading payment ledger…</span></div>
           </article>
           <article class="panel table-panel" style="margin-top:15px">
-            <div class="panel-title-row"><h2>Purchases &amp; fulfillment</h2></div>
+            <div class="panel-title-row"><h2>Candidate-service coupons</h2><span>One-time candidate checkout only; not employer subscriptions.</span></div>
+            <form id="payment-coupon-form" class="inline-form">
+              <label>Code<input name="code" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_-]{1,39}" required></label>
+              <label>Discount type<select name="discountType"><option value="percentage">Percent</option><option value="fixed">Fixed INR</option></select></label>
+              <label>Value<input name="discountValue" type="number" min="0.01" step="0.01" required></label>
+              <label>Max uses<input name="maxRedemptions" type="number" min="1" step="1" placeholder="Unlimited"></label>
+              <button class="button button-primary" type="submit">Create coupon</button>
+              <p id="payment-coupon-feedback" class="form-feedback" role="status" aria-live="polite"></p>
+            </form>
+            <div class="table-wrap"><table><thead><tr><th>Code</th><th>Discount</th><th>Limit / used</th><th>Active</th><th>Action</th></tr></thead><tbody id="payment-coupons-body"></tbody></table></div>
+          </article>
+          <article class="panel table-panel" style="margin-top:15px">
+            <div class="panel-title-row"><h2>Refund requests</h2><span>Approvals are submitted to Razorpay; different administrators must request and review.</span></div>
+            <form id="payment-refund-form" class="inline-form">
+              <label>Source<select name="paymentSource"><option value="candidate">Candidate service</option><option value="employer">Employer subscription</option><option value="commercial">Employer one-time purchase</option></select></label>
+              <label>Razorpay payment ID<input name="paymentReference" maxlength="100" required></label>
+              <label>Amount (INR)<input name="amountInr" type="number" min="0.01" step="0.01" required></label>
+              <label>Reason<input name="reason" minlength="3" maxlength="1000" required></label>
+              <button class="button button-primary" type="submit">Request refund</button>
+              <p id="payment-refund-feedback" class="form-feedback" role="status" aria-live="polite"></p>
+            </form>
+            <div class="table-wrap"><table><thead><tr><th>Requested</th><th>Source / payment</th><th>Amount</th><th>Status</th><th>Provider / error</th><th>Action</th></tr></thead><tbody id="payment-refunds-body"></tbody></table></div>
+          </article>
+          <article class="panel table-panel" style="margin-top:15px">
+            <div class="panel-title-row"><h2>Purchases, invoices &amp; fulfillment</h2></div>
             <div class="table-wrap"><table><thead><tr><th>Purchased</th><th>Service</th><th>Candidate</th><th>Price</th><th>Payment</th><th>Fulfillment</th><th>Note / action</th></tr></thead><tbody id="candidate-premium-orders-body"></tbody></table></div>
             <div class="table-toolbar"><span id="candidate-premium-orders-summary">Orders load here.</span><span class="demo-note">Cancellation stops service fulfillment only; it does not issue a refund.</span></div>
           </article>
@@ -859,6 +979,7 @@
             <p>Configure these HTTPS endpoints in Razorpay and select the listed events:</p>
             <p><strong>Employer subscriptions:</strong> <code id="razorpay-employer-webhook-path">/api/billing/razorpay/webhook</code> — subscription.activated, subscription.charged, subscription.resumed, subscription.halted, subscription.cancelled, subscription.completed.</p>
             <p><strong>Candidate one-time payments:</strong> <code id="razorpay-candidate-webhook-path">/api/billing/razorpay/candidate-webhook</code> — payment.captured.</p>
+            <p><strong>Employer one-time purchases:</strong> <code id="razorpay-commercial-webhook-path">/api/billing/razorpay/commercial-webhook</code> — payment.captured for job posts and featured placements.</p>
             <p class="demo-note">Use the same webhook signing secret for both endpoints. Updating it here takes effect immediately; update the secret in Razorpay at the same time.</p>
           </article>
         </section>
@@ -872,13 +993,17 @@
             <div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Account status</th><th>Email verification</th><th>Joined</th></tr></thead><tbody id="candidate-accounts-body"></tbody></table></div>
             <div class="table-toolbar"><span id="candidate-page-summary">Candidate records load here.</span><button class="button" id="candidate-prev" type="button">← Previous</button><button class="button" id="candidate-next" type="button">Next →</button></div>
           </article>
-          <div class="demo-note" id="candidate-data-note">Candidate account details are restricted to superadmins. Application stage totals are aggregated from live records.</div>
+          <div class="demo-note" id="candidate-data-note">Candidate account details are restricted to superadmins. Email verification confirms inbox control, not identity verification; identity documents are not collected.</div>
         </section>
 
         <section class="view" id="view-companies" data-title="Companies">
           <div class="page-heading"><div><div class="page-eyebrow">Employer network</div><h1>Companies</h1><p>Real employer organizations and current hiring activity.</p></div><div class="heading-actions"><button class="button" type="button" data-refresh-companies>↻&nbsp; Refresh</button></div></div>
-          <article class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Company</th><th>Industry</th><th>Verification</th><th>Plan</th><th>Open jobs</th><th>Team</th><th>Joined</th></tr></thead><tbody id="companies-table-body"></tbody></table></div></article>
-          <article class="panel table-panel" style="margin-top:15px"><div class="panel-title-row"><h2>Company verification requests</h2></div><div class="table-wrap"><table><thead><tr><th>Company</th><th>Website</th><th>Registration and public evidence</th><th>Requested</th><th>Actions</th></tr></thead><tbody id="company-verification-body"></tbody></table></div><p class="operation-feedback" id="company-verification-feedback" role="status" aria-live="polite" hidden></p></article>
+          <article class="panel table-panel">
+            <div class="table-toolbar"><input class="table-search" id="company-search" type="search" placeholder="Search company or industry…" aria-label="Search companies"></div>
+            <div class="table-wrap"><table><thead><tr><th>Company</th><th>Industry</th><th>Company verification</th><th>Plan</th><th>Open jobs</th><th>Team</th><th>Joined</th></tr></thead><tbody id="companies-table-body"></tbody></table></div>
+            <div class="table-toolbar"><span id="companies-page-summary">Loading companies…</span><button class="button" id="companies-prev" type="button">← Previous</button><button class="button" id="companies-next" type="button">Next →</button></div>
+          </article>
+          <article class="panel table-panel" style="margin-top:15px"><div class="panel-title-row"><h2>Company verification requests</h2></div><div class="table-wrap"><table><thead><tr><th>Company</th><th>Website</th><th>Registration and public evidence</th><th>Requested</th><th>Actions</th></tr></thead><tbody id="company-verification-body"></tbody></table></div><div class="table-toolbar"><span id="company-verification-page-summary">Loading requests…</span><button class="button" id="company-verification-prev" type="button">← Previous</button><button class="button" id="company-verification-next" type="button">Next →</button></div><p class="operation-feedback" id="company-verification-feedback" role="status" aria-live="polite" hidden></p></article>
           <article class="panel table-panel" style="margin-top:15px">
             <div class="panel-title-row"><h2>Featured job placements</h2></div>
             <form id="featured-placement-form" class="employer-form">
@@ -886,11 +1011,13 @@
               <label>Placement<select class="select" name="placementType"><option value="homepage">Homepage</option><option value="search">Search results</option><option value="email">Opted-in job alerts</option></select></label>
               <label>Starts at<input name="startsAt" type="datetime-local" required></label>
               <label>Ends at<input name="endsAt" type="datetime-local" required></label>
-              <label>Verified payment reference (optional)<input name="paymentReference" maxlength="100"><small>This form does not collect payment; record a captured payment or authorized complimentary placement.</small></label>
+              <label>Funding record<select class="select" name="fundingType"><option value="complimentary">Authorized complimentary</option><option value="paid_reference">Paid reference recorded</option></select></label>
+              <label data-funding-detail="paid">Payment reference<input name="paymentReference" maxlength="100"><small>Reference is recorded for audit only; this form does not verify payment capture.</small></label>
+              <label data-funding-detail="complimentary">Complimentary authorization reason<input name="complimentaryReason" maxlength="500"><small>Required for complimentary placements; record who approved and why.</small></label>
               <div class="form-feedback" role="status" aria-live="polite"></div>
               <div class="modal-actions"><button class="button button-primary" type="submit">Schedule placement</button></div>
             </form>
-            <div class="table-wrap"><table><thead><tr><th>Job</th><th>Company</th><th>Placement</th><th>Window</th><th>Status</th><th>Payment reference</th><th>Actions</th></tr></thead><tbody id="featured-placement-body"></tbody></table></div>
+            <div class="table-wrap"><table><thead><tr><th>Job</th><th>Company</th><th>Placement</th><th>Window</th><th>Status</th><th>Funding / reason</th><th>Cancellation reason</th><th>Actions</th></tr></thead><tbody id="featured-placement-body"></tbody></table></div>
           </article>
           <div class="demo-note" id="companies-data-note" hidden></div>
         </section>
@@ -904,6 +1031,7 @@
             <article class="panel" data-analytics-report="applications_by_source"><div class="panel-head"><div><h2 data-report-title>Applications by source</h2><p>Top 30 UTM groups; application count and employer-reported hire conversion</p></div></div><div class="source-legend" id="analytics-source-summary"></div></article>
             <article class="panel" data-analytics-report="hiring_outcomes"><div class="panel-head"><div><h2 data-report-title>Hiring outcomes</h2><p>Offer acceptance and employer-reported hires</p></div></div><div class="source-legend" id="analytics-hiring-summary"></div></article>
           </div>
+          <article class="panel" id="matching-quality-panel" style="margin-top:15px"><div class="panel-head"><div><h2>Recommendation quality and oversight</h2><p>Local rules-based matches; no external AI model or automated hiring decision is enabled.</p></div></div><p id="matching-quality-summary">Loading recommendation quality signals…</p><p id="matching-fairness-note" class="demo-note"></p></article>
           <div class="demo-note">Only normalized UTM source, medium, and campaign values are stored; raw referrer URLs and personal data are not collected. Existing applications are shown as unattributed. Hires and time-to-hire are employer-reported, not independently verified.</div>
         </section>
 
@@ -953,7 +1081,7 @@
           </article>
           <article class="panel table-panel" style="margin-top:15px">
             <div class="panel-title-row"><h2>Applicant tracking stages</h2></div>
-            <p class="demo-note">Edit one stage per line as <code>key|label|next-stage-key,next-stage-key</code>. Keys use lowercase letters, numbers, and underscores (maximum 20 characters). Keep the four built-in keys submitted, in_review, interview, and rejected. Add custom stages as needed; a custom stage cannot be removed while an application is currently in it. Rejected is terminal.</p>
+            <p class="demo-note">These stages apply platform-wide to every employer company. Edit one stage per line as <code>key|label|next-stage-key,next-stage-key</code>. Keys use lowercase letters, numbers, and underscores (maximum 20 characters). Keep the four built-in keys submitted, in_review, interview, and rejected. Add custom stages as needed; a stage cannot be removed while applications are currently in it. Offers, hires, and withdrawals are managed by their dedicated actions. Rejected is terminal.</p>
             <form id="application-stages-form">
               <div class="form-row"><label for="application-stages-editor">Stages and allowed transitions</label><textarea id="application-stages-editor" name="applicationStages" rows="8" maxlength="6000" required></textarea></div>
               <div class="form-row"><label for="application-stages-reason">Reason for change</label><input id="application-stages-reason" name="reason" type="text" required minlength="3" maxlength="500" placeholder="Why are these application stages changing?"></div>
@@ -1018,7 +1146,7 @@
         </section>
 
         <section class="view" id="view-background-jobs" data-title="Background jobs">
-          <div class="page-heading"><div><div class="page-eyebrow">System operations</div><h1>Background jobs</h1><p>Indexing, queue, cache, delivery, and payment reconciliation status. Search and delivery continue through PostgreSQL-backed fallbacks when optional services are unavailable.</p></div><div class="heading-actions"><button class="button" type="button" data-reconcile-subscriptions>↻&nbsp; Reconcile billing</button><button class="button" type="button" data-refresh-background-jobs>↻&nbsp; Refresh</button></div></div>
+          <div class="page-heading"><div><div class="page-eyebrow">System operations</div><h1>Background jobs</h1><p>Indexing, queue, cache, delivery, and payment reconciliation status. Search and delivery continue through PostgreSQL-backed fallbacks when optional services are unavailable.</p></div><div class="heading-actions"><button class="button" type="button" data-retry-failed-file-scans hidden>↻&nbsp; Retry failed scans</button><button class="button" type="button" data-reconcile-subscriptions>↻&nbsp; Reconcile billing</button><button class="button" type="button" data-refresh-background-jobs>↻&nbsp; Refresh</button></div></div>
           <p class="demo-note error" id="background-jobs-error" role="alert" hidden></p>
           <div class="stats-grid">
             <article class="stat-card"><div class="stat-top">Redis cache <span class="stat-icon">◈</span></div><div class="stat-value" id="background-cache-status">Loading</div><div class="stat-note" id="background-cache-note">Checking integration</div></article>
@@ -1029,7 +1157,7 @@
           <div class="stats-grid" style="margin-top:15px">
             <article class="stat-card"><div class="stat-top">Private file storage <span class="stat-icon">▣</span></div><div class="stat-value" id="background-file-storage-status">Loading</div><div class="stat-note" id="background-file-storage-note">Checking storage</div></article>
             <article class="stat-card"><div class="stat-top">Malware scanner <span class="stat-icon">⌕</span></div><div class="stat-value" id="background-file-scanner-status">Loading</div><div class="stat-note" id="background-file-scanner-note">Checking ClamAV</div></article>
-            <article class="stat-card"><div class="stat-top">Files awaiting scan <span class="stat-icon">◷</span></div><div class="stat-value" id="background-file-scan-pending">—</div><div class="stat-note" id="background-file-scan-note">Pending and infected files</div></article>
+            <article class="stat-card"><div class="stat-top">Files awaiting scan <span class="stat-icon">◷</span></div><div class="stat-value" id="background-file-scan-pending">—</div><div class="stat-note" id="background-file-scan-note">Pending, rejected, and failed scans</div></article>
             <article class="stat-card"><div class="stat-top">Object cleanup queue <span class="stat-icon">⌫</span></div><div class="stat-value" id="background-file-cleanup-pending">—</div><div class="stat-note" id="background-file-cleanup-note">Pending cleanup tasks</div></article>
           </div>
           <div class="analytics-grid">
@@ -1068,6 +1196,12 @@
 
         <section class="view" id="view-users" data-title="User accounts">
           <div class="page-heading"><div><div class="page-eyebrow">Superadmin controls</div><h1>User accounts</h1><p>Manage access and roles. Deactivate to preserve history; permanent deletion is limited to unlinked accounts.</p></div><div class="heading-actions"><button class="button" type="button" data-refresh-users>↻&nbsp; Refresh</button></div></div>
+          <article class="panel table-panel superadmin-only" hidden>
+            <div class="panel-title-row"><h2>Admin role permissions</h2><button class="button button-primary" type="button" data-save-admin-permissions>Save permission matrix</button></div>
+            <p class="demo-note">Superadmins always retain full access. Staff and admin role access is limited to the enabled areas below; billing access is off by default.</p>
+            <div class="table-wrap"><table><thead><tr><th>Admin area</th><th>Staff</th><th>Admin</th></tr></thead><tbody id="admin-role-permissions-body"></tbody></table></div>
+            <p id="admin-role-permissions-feedback" class="operation-feedback" role="status" aria-live="polite"></p>
+          </article>
           <article class="panel superadmin-only" hidden>
             <div class="panel-title-row"><h2>Create an account</h2></div>
             <div class="managed-user-create-body">
@@ -1087,7 +1221,7 @@
             </div>
           </article>
           <div class="table-toolbar users-filter-toolbar"><input class="table-search" id="user-search" type="search" placeholder="Search name or email…" aria-label="Search users"><select class="select" id="user-role-filter"><option value="all">All roles</option><option value="candidate">Candidate</option><option value="employer">Employer</option><option value="staff">Staff</option><option value="admin">Admin</option><option value="superadmin">Superadmin</option></select><select class="select" id="user-status-filter"><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
-          <article class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Company</th><th>Role</th><th>Employer approval</th><th>Verification</th><th>Password setup</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead><tbody id="users-table-body" class="filterable"></tbody></table></div><p class="operation-feedback" id="users-action-feedback" role="status" aria-live="polite" hidden></p></article>
+          <article class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Company</th><th>Role</th><th>Employer approval</th><th>Email verification</th><th>Password setup</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead><tbody id="users-table-body" class="filterable"></tbody></table></div><p class="operation-feedback" id="users-action-feedback" role="status" aria-live="polite" hidden></p></article>
           <div class="table-toolbar users-pagination"><span id="users-page-summary">Loading accounts…</span><button class="button" id="users-prev" type="button">← Previous</button><button class="button" id="users-next" type="button">Next →</button></div>
           <div class="demo-note" id="users-data-note" hidden></div>
         </section>
@@ -1167,19 +1301,36 @@
     const authGate = document.querySelector("#auth-gate");
     const adminApp = document.querySelector("#admin-app");
     const authError = document.querySelector("#auth-error");
+    const adminAuthCard = document.querySelector("#admin-auth-card");
+    const adminAuthContent = document.querySelector("#admin-auth-content");
     let adminAccessToken = null;
     let currentAdminUser = null;
+    let currentAdminPermissions = new Set();
     let adminRefreshPromise = null;
+    let adminCaptchaConfiguration = null;
+    let adminCaptchaConfigurationPromise = null;
+    let adminRecaptchaScriptPromise = null;
+    let pendingMfaSetupToken = null;
+    let pendingMfaSession = null;
     let adminPaymentReconciliationItems = [];
     let adminJobs = [];
     let adminJobOptions = null;
+    let jobsPage = 1;
+    let jobsTotal = 0;
+    let jobsFilterTimeout = null;
     let adminEmployers = [];
     let adminUsers = [];
     let adminInsights = null;
     let usersPage = 1;
     let usersTotal = 0;
+    let usersFilterTimeout = null;
+    let companiesPage = 1;
+    let companiesSearchTimeout = null;
+    let companyVerificationPage = 1;
+    let companyVerificationTotal = 0;
     let candidateUsersPage = 1;
     let candidateUsersTotal = 0;
+    let candidateSearchTimeout = null;
     let editingJobId = null;
     let auditPage = 1;
     let auditTotal = 0;
@@ -1187,7 +1338,13 @@
     let reportsTotal = 0;
     let privacyRequestsPage = 1;
     let privacyRequestsTotal = 0;
+    let supportCasesPage = 1;
+    let supportCasesTotal = 0;
+    let currentSupportCaseId = null;
     let contentEntries = [];
+    let contentPage = 1;
+    let contentTotal = 0;
+    let contentFilterTimeout = null;
     let authResolved = false;
     let toastTimer;
     navLinks.forEach((link) => {
@@ -1266,19 +1423,6 @@
       );
     }
 
-    function updateJobMetrics(jobs) {
-      const active = jobs.filter((job) => job.isActive).length;
-      const drafts = jobs.length - active;
-      document.querySelector('[data-job-metric="total"]').textContent = String(jobs.length);
-      document.querySelector('[data-job-metric="active"]').textContent = String(active);
-      document.querySelector('[data-job-metric="drafts"]').textContent = String(drafts);
-      document.querySelector('[data-job-metric="total"]').nextElementSibling.textContent = "Live records from the jobs API";
-      document.querySelector('[data-job-metric="active"]').nextElementSibling.textContent = "Live published listings";
-      document.querySelector('[data-job-metric="drafts"]').nextElementSibling.textContent = "Live unpublished listings";
-      document.querySelector('[data-metric="active-jobs"]').textContent = String(active);
-      document.querySelector('[data-metric-note="active-jobs"]').textContent = "Live published listings";
-    }
-
     function renderOverviewJobs(jobs) {
       const body = document.querySelector("#overview-jobs-body");
       body.replaceChildren();
@@ -1292,10 +1436,7 @@
         const role = document.createElement("span");
         role.className = "role-name";
         role.textContent = job.title;
-        const company = document.createElement("span");
-        company.className = "role-company";
-        company.textContent = `${job.company} · ${job.location}`;
-        roleCell.append(role, company);
+        roleCell.append(role);
         const applications = document.createElement("td");
         applications.textContent = String(applicationCounts.get(job.id) || 0);
         const statusCell = document.createElement("td");
@@ -1303,9 +1444,9 @@
         status.className = `status${job.isActive ? "" : " closed"}`;
         status.textContent = job.isActive ? "Active" : "Draft";
         statusCell.append(status);
-        const posted = document.createElement("td");
-        posted.textContent = formatDate(job.createdAt);
-        row.append(roleCell, applications, statusCell, posted);
+        const company = document.createElement("td");
+        company.textContent = `${job.company} · ${job.location}`;
+        row.append(roleCell, applications, statusCell, company);
         body.append(row);
         });
       if (!jobs.length) {
@@ -1320,13 +1461,7 @@
 
     function renderJobsTable(jobs) {
       const body = document.querySelector("#jobs-table-body");
-      const companyFilter = document.querySelector("#jobs-company-filter");
       body.replaceChildren();
-      const companies = [...new Set(jobs.map((job) => job.company))].sort((a, b) => a.localeCompare(b));
-      const selectedCompany = companyFilter.value;
-      companyFilter.replaceChildren(new Option("All companies", "all"));
-      companies.forEach((company) => companyFilter.add(new Option(company, company)));
-      companyFilter.value = companies.includes(selectedCompany) ? selectedCompany : "all";
       const applicationCounts = new Map((adminInsights?.applicationsByJob || []).map((item) => [item.jobId, item.count]));
       jobs.forEach((job) => {
         const row = document.createElement("tr");
@@ -1548,26 +1683,35 @@
         row.append(cell);
         body.append(row);
       }
-      applyJobFilters();
     }
 
     function applyJobFilters() {
-      const status = document.querySelector("#jobs-status-filter").value;
-      const company = document.querySelector("#jobs-company-filter").value;
-      const query = `${document.querySelector("#view-jobs .page-filter").value} ${document.querySelector("#global-search").value}`.trim().toLowerCase();
-      document.querySelectorAll("#jobs-table-body tr").forEach((row) => {
-        row.hidden = (status !== "all" && row.dataset.status !== status)
-          || (company !== "all" && row.dataset.company !== company)
-          || (query.length > 0 && !row.innerText.toLowerCase().includes(query));
-      });
+      if (jobsFilterTimeout) window.clearTimeout(jobsFilterTimeout);
+      jobsFilterTimeout = window.setTimeout(() => {
+        loadAdminJobs(1).catch((error) =>
+          showToast(`Unable to filter jobs: ${error.message}`),
+        );
+      }, 250);
     }
 
-    async function loadAdminJobs() {
+    async function loadAdminJobs(page = jobsPage) {
+      const params = new URLSearchParams({ page: String(page), limit: "25" });
+      const query = [
+        document.querySelector("#view-jobs .page-filter").value,
+        document.querySelector("#global-search").value,
+      ].map((value) => value.trim()).filter(Boolean).join(" ");
+      const status = document.querySelector("#jobs-status-filter").value;
+      const company = document.querySelector("#jobs-company-filter").value.trim();
+      if (query) params.set("q", query);
+      if (status !== "all") params.set("status", status);
+      if (company) params.set("company", company);
       const [jobs, employersResult] = await Promise.all([
-        authRequest("/api/admin/jobs"),
+        authRequest(`/api/admin/jobs?${params}`),
         authRequest("/api/admin/employers").catch((error) => ({ loadError: error }))
       ]);
-      if (!Array.isArray(jobs)) throw new Error("The jobs API returned an unexpected response.");
+      if (!jobs || !Array.isArray(jobs.items) || typeof jobs.total !== "number") {
+        throw new Error("The jobs API returned an unexpected response.");
+      }
       if (Array.isArray(employersResult)) {
         adminEmployers = employersResult;
         const employerSelect = document.querySelector("#new-job-employer");
@@ -1585,13 +1729,33 @@
         document.querySelector("#employer-options-note").textContent =
           `Approved employer accounts could not be loaded: ${employersResult.loadError.message}`;
       }
-      adminJobs = jobs;
-      updateJobMetrics(jobs);
-      renderJobsTable(jobs);
-      renderOverviewJobs(jobs);
+      jobsPage = jobs.page;
+      jobsTotal = jobs.total;
+      adminJobs = jobs.items;
+      setText("#jobs-page-summary", `${jobs.total ? (jobs.page - 1) * jobs.limit + 1 : 0}–${Math.min(jobs.page * jobs.limit, jobs.total)} of ${jobs.total} jobs`);
+      document.querySelector("#jobs-prev").disabled = jobs.page <= 1;
+      document.querySelector("#jobs-next").disabled = jobs.page * jobs.limit >= jobs.total;
+      renderJobsTable(jobs.items);
+      renderOverviewJobs(adminInsights?.topJobs || jobs.items);
       const note = document.querySelector("#jobs-data-note");
-      note.hidden = jobs.length > 0;
-      note.textContent = jobs.length ? "" : "No job listings have been created yet. Create a job draft to get started.";
+      note.hidden = jobs.total > 0;
+      note.textContent = jobs.total ? "" : "No job listings match this search. Create a job draft to get started.";
+    }
+
+    async function fetchAllAdminJobs() {
+      const allJobs = [];
+      let page = 1;
+      let total = 0;
+      do {
+        const result = await authRequest(`/api/admin/jobs?page=${page}&limit=100`);
+        if (!result || !Array.isArray(result.items) || typeof result.total !== "number") {
+          throw new Error("The jobs API returned an unexpected response.");
+        }
+        allJobs.push(...result.items);
+        total = result.total;
+        page += 1;
+      } while ((page - 1) * 100 < total);
+      return allJobs;
     }
 
     async function loadAdminReports(page = reportsPage) {
@@ -1645,36 +1809,87 @@
       })[character]);
     }
 
-    async function loadAdminContent() {
-      const entries = await authRequest("/api/admin/content");
-      if (!Array.isArray(entries)) throw new Error("The content API returned an unexpected response.");
-      contentEntries = entries;
-      document.querySelector("#content-table-body").innerHTML = entries.map((entry) => `
+    async function loadAdminContent(page = contentPage) {
+      const params = new URLSearchParams({ page: String(page), limit: "25" });
+      const query = document.querySelector("#content-search").value.trim();
+      const type = document.querySelector("#content-type-filter").value;
+      const status = document.querySelector("#content-status-filter").value;
+      if (query) params.set("q", query);
+      if (type) params.set("type", type);
+      if (status) params.set("status", status);
+      const result = await authRequest(`/api/admin/content?${params}`);
+      if (!result || !Array.isArray(result.items) || typeof result.total !== "number") throw new Error("The content API returned an unexpected response.");
+      contentEntries = result.items;
+      contentPage = result.page;
+      contentTotal = result.total;
+      document.querySelector("#content-table-body").innerHTML = result.items.map((entry) => `
         <tr>
           <td>${escapeContentHtml(entry.title)}</td>
           <td>${escapeContentHtml(entry.type)}</td>
           <td>${escapeContentHtml(entry.slug)}</td>
-          <td>${entry.isPublished && entry.publishedAt && new Date(entry.publishedAt) > new Date()
-            ? `Scheduled · ${escapeContentHtml(formatDate(entry.publishedAt, { dateStyle: "medium", timeStyle: "short" }))}`
-            : entry.isPublished ? "Published" : "Draft"}</td>
+          <td>${escapeContentHtml(entry.reviewStatus)}${entry.isPublished && entry.publishedAt && new Date(entry.publishedAt) > new Date()
+            ? `<br>Scheduled · ${escapeContentHtml(formatDate(entry.publishedAt, { dateStyle: "medium", timeStyle: "short" }))}` : ""}</td>
+          <td>${escapeContentHtml(entry.createdByUserId ?? "—")}</td>
+          <td>${escapeContentHtml(entry.reviewedByUserId ?? "—")}</td>
           <td>${escapeContentHtml(formatDate(entry.updatedAt))}</td>
           <td><button class="button" type="button" data-content-edit="${entry.id}">Edit</button>
             <button class="button" type="button" data-content-history="${entry.id}">History</button>
-            <button class="button" type="button" data-content-publish="${entry.id}">${entry.isPublished ? "Unpublish" : "Publish"}</button></td>
+            ${entry.reviewStatus === "draft" ? `<button class="button" type="button" data-content-submit="${entry.id}">Request review</button>` : ""}
+            ${entry.reviewStatus === "in_review" ? `<button class="button" type="button" data-content-approve="${entry.id}">Approve</button><button class="button" type="button" data-content-reject="${entry.id}">Request changes</button>` : ""}
+            ${entry.reviewStatus === "approved" ? `<button class="button" type="button" data-content-publish="${entry.id}">Publish</button>` : ""}
+            ${entry.isPublished ? `<button class="button" type="button" data-content-unpublish="${entry.id}">Unpublish</button>` : ""}</td>
         </tr>`).join("");
       const note = document.querySelector("#content-data-note");
-      note.hidden = entries.length > 0;
-      note.textContent = entries.length ? "" : "No website content yet. Create a draft to get started.";
+      note.hidden = result.items.length > 0;
+      note.textContent = result.items.length ? "" : "No website content matched. Create a draft or adjust the filters.";
+      document.querySelector("#content-pagination-label").textContent =
+        `Page ${contentPage} · ${contentTotal} items`;
+      document.querySelector('[data-content-page="-1"]').disabled = contentPage <= 1;
+      document.querySelector('[data-content-page="1"]').disabled =
+        contentPage * result.limit >= contentTotal;
+    }
+
+    async function loadContentSeoSettings() {
+      const settings = await authRequest("/api/admin/content/seo-settings");
+      const form = document.querySelector("#content-seo-form");
+      for (const name of ["siteTitle", "siteDescription", "defaultSeoTitle", "defaultSeoDescription"]) {
+        form.elements[name].value = settings[name] || "";
+      }
     }
 
     function resetContentForm() {
       const form = document.querySelector("#content-entry-form");
       form.reset();
       form.elements.id.value = "";
-      form.elements.publishAt.disabled = true;
+      form.elements.publishAt.value = "";
+      document.querySelector("#content-banner-fields").hidden = true;
       document.querySelector("#content-form-title").textContent = "Create content";
       document.querySelector("#content-entry-feedback").textContent = "";
       document.querySelector("#content-revisions-panel").hidden = true;
+      document.querySelector("#content-entry-preview").hidden = true;
+      document.querySelector("[data-submit-review]").hidden = true;
+      document.querySelector("[data-publish-approved]").hidden = true;
+    }
+
+    function previewContentEntry() {
+      const form = document.querySelector("#content-entry-form");
+      const preview = document.querySelector("#content-entry-preview");
+      const slug = form.elements.slug.value.trim() || "preview";
+      const reservedPageSlugs = ["about", "contact", "privacy", "terms"];
+      const publicPath =
+        form.elements.type.value === "page" &&
+        reservedPageSlugs.includes(slug)
+          ? `/${slug}`
+          : `/pages/${slug}`;
+      preview.querySelector("[data-preview-title]").textContent =
+        form.elements.title.value.trim() || "Untitled content";
+      preview.querySelector("[data-preview-meta]").textContent =
+        `${form.elements.type.selectedOptions[0]?.textContent || "Content"} · ${publicPath}${form.elements.bannerPlacement.value ? ` · ${form.elements.bannerPlacement.selectedOptions[0]?.textContent}` : ""}`;
+      preview.querySelector("[data-preview-summary]").textContent =
+        form.elements.summary.value.trim();
+      preview.querySelector("[data-preview-body]").textContent =
+        form.elements.body.value;
+      preview.hidden = false;
     }
 
     function editContentEntry(entry) {
@@ -1685,20 +1900,30 @@
       form.elements.title.value = entry.title;
       form.elements.summary.value = entry.summary || "";
       form.elements.body.value = entry.body;
+      form.elements.category.value = entry.category || "";
+      form.elements.authorName.value = entry.authorName || "";
+      form.elements.tags.value = Array.isArray(entry.tags) ? entry.tags.join(", ") : "";
       form.elements.seoTitle.value = entry.seoTitle || "";
       form.elements.seoDescription.value = entry.seoDescription || "";
-      form.elements.isPublished.checked = entry.isPublished;
+      form.elements.bannerPlacement.value = entry.bannerPlacement || "";
+      form.elements.imageUrl.value = entry.imageUrl || "";
+      form.elements.imageAlt.value = entry.imageAlt || "";
+      form.elements.ctaLabel.value = entry.ctaLabel || "";
+      form.elements.ctaUrl.value = entry.ctaUrl || "";
+      document.querySelector("#content-banner-fields").hidden = entry.type !== "banner";
       const publishAt = new Date(entry.publishedAt);
-      form.elements.publishAt.value = entry.isPublished &&
+      form.elements.publishAt.value = entry.publishedAt &&
         entry.publishedAt &&
         publishAt > new Date()
         ? new Date(publishAt.getTime() - publishAt.getTimezoneOffset() * 60_000)
             .toISOString()
             .slice(0, 16)
         : "";
-      form.elements.publishAt.disabled = !entry.isPublished;
       document.querySelector("#content-form-title").textContent = `Edit: ${entry.title}`;
       document.querySelector("#content-entry-feedback").textContent = "";
+      document.querySelector("#content-entry-preview").hidden = true;
+      document.querySelector("[data-submit-review]").hidden = entry.reviewStatus !== "draft";
+      document.querySelector("[data-publish-approved]").hidden = entry.reviewStatus !== "approved";
       form.scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
@@ -1752,18 +1977,23 @@
       }
       body.innerHTML = requests.map((request) => {
         const actions = request.status === "open"
-          ? `<button class="button" type="button" data-privacy-action data-request-id="${request.id}" data-next-status="reviewing">Begin review</button><button class="button" type="button" data-privacy-action data-request-id="${request.id}" data-next-status="deferred">Defer</button>`
+          ? `<button class="button" type="button" data-privacy-action data-request-id="${request.id}" data-next-status="reviewing">Begin review</button><button class="button" type="button" data-privacy-action data-request-id="${request.id}" data-next-status="approved">Approve and schedule</button><button class="button" type="button" data-privacy-action data-request-id="${request.id}" data-next-status="deferred">Defer</button>`
           : request.status === "reviewing"
-            ? `<button class="button" type="button" data-privacy-action data-request-id="${request.id}" data-next-status="deferred">Defer</button>`
-            : "Deferred";
+            ? `<button class="button" type="button" data-privacy-action data-request-id="${request.id}" data-next-status="approved">Approve and schedule</button><button class="button" type="button" data-privacy-action data-request-id="${request.id}" data-next-status="deferred">Defer</button>`
+            : request.status === "scheduled"
+              ? "Scheduled"
+              : "No action available";
+        const requestStatus = request.status === "scheduled" && request.scheduledFor
+          ? `Scheduled for ${escapeHtml(formatDate(request.scheduledFor))}`
+          : escapeHtml(request.status);
         return `<tr>
           <td>${escapeHtml(formatDate(request.createdAt))}</td>
           <td>${escapeHtml(request.requester?.displayName || "Account unavailable")}<br>${escapeHtml(request.requester?.email || "")}</td>
           <td>${escapeHtml(request.details || "—")}</td>
-          <td>${escapeHtml(request.status)}</td>
+          <td>${requestStatus}</td>
           <td>${escapeHtml(request.reviewNote || "—")}</td>
           <td>${request.status === "open" || request.status === "reviewing"
-            ? `<input class="table-search" type="text" maxlength="1000" data-privacy-note="${request.id}" aria-label="Review note for request ${request.id}" placeholder="${request.status === "open" ? "Note (required to defer)" : "Note (required to defer)"}">${actions}`
+            ? `<input class="table-search" type="text" maxlength="1000" data-privacy-note="${request.id}" aria-label="Review note for request ${request.id}" placeholder="Optional approval note; required to defer">${actions}`
             : "—"}</td>
         </tr>`;
       }).join("");
@@ -1782,14 +2012,166 @@
             });
             showToast(button.dataset.nextStatus === "deferred"
               ? "Request deferred. No account data was deleted."
-              : "Privacy request review started.");
-            await loadPrivacyRequests(privacyRequestsPage);
+              : button.dataset.nextStatus === "approved"
+                ? "Deletion scheduled after the retention period. The candidate can cancel before processing."
+                : "Privacy request review started.");
           } catch (error) {
             button.disabled = false;
             showToast(`Privacy request could not be updated: ${error.message}`);
+            return;
+          }
+          try {
+            await loadPrivacyRequests(privacyRequestsPage);
+          } catch (error) {
+            showToast(`Request updated, but the list could not be refreshed: ${error.message}`);
           }
         });
       });
+    }
+
+    async function loadAdminSupportCases(page = supportCasesPage) {
+      const params = new URLSearchParams({ page: String(page), limit: "25" });
+      const status = document.querySelector("#support-status-filter").value;
+      if (status) params.set("status", status);
+      const result = await authRequest(`/api/admin/support/cases?${params}`);
+      if (!result || !Array.isArray(result.items) || typeof result.total !== "number") {
+        throw new Error("The support-case API returned an unexpected response.");
+      }
+      supportCasesPage = result.page;
+      supportCasesTotal = result.total;
+      const body = document.querySelector("#support-cases-body");
+      body.replaceChildren();
+      result.items.forEach((supportCase) => {
+        const row = document.createElement("tr");
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
+        row.setAttribute("aria-label", `Open support case ${supportCase.id}: ${supportCase.subject}`);
+        row.dataset.supportCaseId = String(supportCase.id);
+        const values = [
+          `#${supportCase.id} · ${supportCase.subject}`,
+          `${supportCase.requester?.displayName || "Deleted account"} · ${supportCase.requester?.email || ""}`,
+          supportCase.category.replaceAll("_", " "),
+          supportCase.priority,
+          supportCase.status.replaceAll("_", " "),
+          formatDate(supportCase.updatedAt),
+        ];
+        values.forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.append(cell);
+        });
+        body.append(row);
+      });
+      if (!result.items.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 6;
+        cell.textContent = "No support cases match this filter.";
+        row.append(cell);
+        body.append(row);
+      }
+      setText("#support-page-summary", `${result.total ? (result.page - 1) * result.limit + 1 : 0}–${Math.min(result.page * result.limit, result.total)} of ${result.total} cases`);
+      document.querySelector("#support-prev").disabled = result.page <= 1;
+      document.querySelector("#support-next").disabled = result.page * result.limit >= result.total;
+      const error = document.querySelector("#support-cases-error");
+      error.hidden = true;
+      if (currentSupportCaseId && result.items.some((item) => item.id === currentSupportCaseId)) {
+        await openAdminSupportCase(currentSupportCaseId);
+      } else if (currentSupportCaseId) {
+        currentSupportCaseId = null;
+        document.querySelector("#support-case-detail").textContent =
+          "The selected case is no longer on this page or matches a different filter.";
+      }
+    }
+
+    async function openAdminSupportCase(caseId) {
+      const detail = document.querySelector("#support-case-detail");
+      currentSupportCaseId = caseId;
+      detail.textContent = "Loading case details…";
+      try {
+        const supportCase = await authRequest(`/api/admin/support/cases/${caseId}`);
+        detail.replaceChildren();
+        const heading = document.createElement("h2");
+        heading.textContent = `#${supportCase.id} · ${supportCase.subject}`;
+        const requester = document.createElement("p");
+        requester.textContent = `${supportCase.requester?.displayName || "Deleted account"} · ${supportCase.requester?.email || "No email available"} · ${supportCase.category.replaceAll("_", " ")}`;
+        detail.append(heading, requester);
+
+        const controls = document.createElement("form");
+        controls.className = "table-toolbar";
+        controls.innerHTML = `<label>Status<select name="status" class="select"><option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting_for_user">Waiting for user</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></label>
+          <label>Priority<select name="priority" class="select"><option value="normal">Normal</option><option value="high">High</option></select></label>
+          <label>Assignee user ID<input name="assignedToUserId" type="number" min="1" placeholder="Unassigned"></label>
+          <button class="button" type="submit">Save case</button><span role="status" aria-live="polite"></span>`;
+        controls.elements.status.value = supportCase.status;
+        controls.elements.priority.value = supportCase.priority;
+        controls.elements.assignedToUserId.value = supportCase.assignedToUserId ?? "";
+        controls.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const button = controls.querySelector("button");
+          const status = controls.querySelector("[role=status]");
+          button.disabled = true;
+          try {
+            const assignedValue = controls.elements.assignedToUserId.value;
+            await authRequest(`/api/admin/support/cases/${caseId}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                status: controls.elements.status.value,
+                priority: controls.elements.priority.value,
+                assignedToUserId: assignedValue ? Number(assignedValue) : null,
+              }),
+            });
+            status.textContent = "Case updated.";
+            await loadAdminSupportCases(supportCasesPage);
+          } catch (error) {
+            status.textContent = error.message;
+          } finally {
+            button.disabled = false;
+          }
+        });
+        detail.append(controls);
+
+        supportCase.messages.forEach((message) => {
+          const article = document.createElement("article");
+          article.className = "info-card";
+          const label = document.createElement("strong");
+          label.textContent = `${message.isInternal ? "Internal note" : message.senderUserId === supportCase.requesterUserId ? "Requester" : "Staff reply"} · ${formatDate(message.createdAt)}`;
+          const body = document.createElement("p");
+          body.style.whiteSpace = "pre-wrap";
+          body.textContent = message.body;
+          article.append(label, body);
+          detail.append(article);
+        });
+
+        const replyForm = document.createElement("form");
+        replyForm.innerHTML = `<label>Reply or internal note<textarea name="body" minlength="2" maxlength="5000" rows="4" required></textarea></label>
+          <label><input name="internal" type="checkbox"> Internal note (not visible to requester)</label>
+          <button class="button button-primary" type="submit">Add message</button><p role="status" aria-live="polite"></p>`;
+        replyForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const button = replyForm.querySelector("button");
+          const status = replyForm.querySelector("[role=status]");
+          button.disabled = true;
+          try {
+            const data = new FormData(replyForm);
+            await authRequest(`/api/admin/support/cases/${caseId}/messages`, {
+              method: "POST",
+              body: JSON.stringify({
+                body: data.get("body"),
+                internal: data.has("internal"),
+              }),
+            });
+            await openAdminSupportCase(caseId);
+            await loadAdminSupportCases(supportCasesPage);
+          } catch (error) {
+            status.textContent = error.message;
+            button.disabled = false;
+          }
+        });
+        detail.append(replyForm);
+      } catch (error) {
+        detail.textContent = `Case details could not be loaded: ${error.message}`;
+      }
     }
 
     function renderReports(reports) {
@@ -1799,18 +2181,27 @@
         return;
       }
       body.innerHTML = reports.map((report) => {
+        const targetRoute = {
+          job: "jobs",
+          company: "companies",
+          user: "users",
+        }[report.targetType];
+        const targetLink = targetRoute &&
+          (report.targetType !== "user" || currentAdminUser?.role === "superadmin")
+          ? `<a href="#${targetRoute}" data-report-target data-target-type="${escapeHtml(report.targetType)}" data-target-id="${Number(report.targetId)}">View target</a>`
+          : report.targetType === "user" ? "<small>Superadmin access required to manage account</small>" : "";
         const actions = report.status === "open"
-          ? `<button class="button" type="button" data-report-action data-report-id="${report.id}" data-next-status="reviewing">Start review</button><button class="button" type="button" data-report-action data-report-id="${report.id}" data-next-status="dismissed">Dismiss</button>`
+          ? `<button class="button" type="button" data-report-action data-report-id="${report.id}" data-next-status="reviewing">Start review</button><button class="button" type="button" data-report-action data-report-id="${report.id}" data-next-status="dismissed">Dismiss with reason</button>`
           : report.status === "reviewing"
-            ? `<button class="button button-primary" type="button" data-report-action data-report-id="${report.id}" data-next-status="actioned">Record action</button><button class="button" type="button" data-report-action data-report-id="${report.id}" data-next-status="dismissed">Dismiss</button>`
+            ? `<button class="button button-primary" type="button" data-report-action data-report-id="${report.id}" data-next-status="actioned">Close after action</button><button class="button" type="button" data-report-action data-report-id="${report.id}" data-next-status="dismissed">Dismiss with reason</button>`
             : "Complete";
         return `<tr class="filterable">
           <td>${escapeHtml(formatDate(report.createdAt))}</td>
-          <td>${escapeHtml(report.target?.label || `${report.targetType} #${report.targetId}`)}</td>
+          <td>${escapeHtml(report.target?.label || `${report.targetType} #${report.targetId}`)}<br>${targetLink}</td>
           <td><strong>${escapeHtml(report.reason)}</strong>${report.details ? `<p>${escapeHtml(report.details)}</p>` : ""}</td>
           <td>${escapeHtml(report.status)}</td>
           <td>${report.status === "open" || report.status === "reviewing"
-            ? `<input class="table-search" type="text" maxlength="1000" data-report-note="${report.id}" aria-label="Resolution note for report ${report.id}" placeholder="Optional note">`
+            ? `<input class="table-search" type="text" maxlength="1000" data-report-note="${report.id}" aria-label="Internal resolution note for report ${report.id}" placeholder="Required when closing: action taken or why no action was needed">`
             : escapeHtml(report.resolutionNote || "—")}</td>
           <td>${report.status === "open" || report.status === "reviewing"
             ? `<input class="table-search" type="text" maxlength="1000" data-report-message="${report.id}" aria-label="Message to reporter for report ${report.id}" placeholder="Optional status update">`
@@ -1823,11 +2214,18 @@
           button.disabled = true;
           const id = button.dataset.reportId;
           try {
+            const resolutionNote = body.querySelector(`[data-report-note="${CSS.escape(id)}"]`)?.value.trim();
+            if (["actioned", "dismissed"].includes(button.dataset.nextStatus) && !resolutionNote) {
+              showToast("Add an internal resolution note before closing this report.");
+              button.disabled = false;
+              body.querySelector(`[data-report-note="${CSS.escape(id)}"]`)?.focus();
+              return;
+            }
             await authRequest(`/api/admin/reports/${encodeURIComponent(id)}`, {
               method: "PATCH",
               body: JSON.stringify({
                 status: button.dataset.nextStatus,
-                resolutionNote: body.querySelector(`[data-report-note="${CSS.escape(id)}"]`)?.value.trim(),
+                resolutionNote,
                 reporterMessage: body.querySelector(`[data-report-message="${CSS.escape(id)}"]`)?.value.trim()
               })
             });
@@ -1838,6 +2236,70 @@
             showToast(`Report could not be updated: ${error.message}`);
           }
         });
+      });
+      body.querySelectorAll("[data-report-target]").forEach((link) => {
+        link.addEventListener("click", (event) => {
+          event.preventDefault();
+          const targetType = link.dataset.targetType;
+          const targetId = link.dataset.targetId;
+          document.querySelector("#global-search").value = "";
+          if (targetType === "job") {
+            document.querySelector("#view-jobs .page-filter").value = targetId;
+          } else if (targetType === "company") {
+            document.querySelector("#company-search").value = targetId;
+          } else if (targetType === "user") {
+            document.querySelector("#user-search").value = targetId;
+          }
+          const targetView = { job: "jobs", company: "companies", user: "users" }[targetType];
+          showView(targetView);
+          history.replaceState(null, "", `#${targetView}`);
+        });
+      });
+    }
+
+    async function loadAdminPermissions() {
+      const matrix = await authRequest("/api/admin/permissions");
+      if (!Array.isArray(matrix.permissionKeys) || !Array.isArray(matrix.roles) ||
+        !matrix.roles.every((role) => ["staff", "admin"].includes(role.role) && Array.isArray(role.permissions))) {
+        throw new Error("The admin permission API returned an unexpected response.");
+      }
+      const labels = {
+        jobs: "Job moderation",
+        employers: "Employer verification",
+        reports: "Fraud and safety reports",
+        support: "Support cases",
+        content: "CMS content",
+        analytics: "Analytics",
+        operations: "Operations",
+        notifications: "Email notifications",
+        billing: "Coupons and refunds",
+      };
+      const rolePermissions = new Map(
+        matrix.roles.map((item) => [
+          item.role,
+          new Set(item.permissions.filter((permission) => permission.enabled).map((permission) => permission.key)),
+        ]),
+      );
+      const body = document.querySelector("#admin-role-permissions-body");
+      body.replaceChildren();
+      matrix.permissionKeys.forEach((permission) => {
+        const row = document.createElement("tr");
+        const label = document.createElement("td");
+        label.textContent = labels[permission] || permission;
+        row.append(label);
+        ["staff", "admin"].forEach((role) => {
+          const cell = document.createElement("td");
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = rolePermissions.get(role)?.has(permission) ?? false;
+          checkbox.disabled = role === "staff" && ["billing", "operations"].includes(permission);
+          checkbox.dataset.adminRole = role;
+          checkbox.dataset.adminPermission = permission;
+          checkbox.setAttribute("aria-label", `${role} access to ${labels[permission] || permission}`);
+          cell.append(checkbox);
+          row.append(cell);
+        });
+        body.append(row);
       });
     }
 
@@ -1854,7 +2316,17 @@
       const note = document.querySelector("#users-data-note");
       note.hidden = true;
       try {
-        const result = await authRequest(`/api/admin/users?page=${page}&limit=${limit}`);
+        const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+        const query = [
+          document.querySelector("#user-search").value,
+          document.querySelector("#global-search").value,
+        ].map((value) => value.trim()).filter(Boolean).join(" ");
+        const role = document.querySelector("#user-role-filter").value;
+        const status = document.querySelector("#user-status-filter").value;
+        if (query) params.set("q", query);
+        if (role !== "all") params.set("role", role);
+        if (status !== "all") params.set("status", status);
+        const result = await authRequest(`/api/admin/users?${params}`);
         if (!result || !Array.isArray(result.items) || typeof result.total !== "number") {
           throw new Error("The users API returned an unexpected response.");
         }
@@ -2124,36 +2596,47 @@
         row.append(cell);
         body.append(row);
       }
-      filterUsers();
     }
 
     function filterUsers(globalQuery = document.querySelector("#global-search").value) {
-      const query = `${document.querySelector("#user-search").value} ${globalQuery}`.trim().toLowerCase();
-      const role = document.querySelector("#user-role-filter").value;
-      const status = document.querySelector("#user-status-filter").value;
-      document.querySelectorAll("#users-table-body tr").forEach((row) => {
-        row.hidden = (query && !row.innerText.toLowerCase().includes(query))
-          || (role !== "all" && row.children[3].innerText.toLowerCase() !== role)
-          || (status !== "all" && row.children[6].innerText.toLowerCase() !== status);
-      });
+      if (usersFilterTimeout) window.clearTimeout(usersFilterTimeout);
+      usersFilterTimeout = window.setTimeout(() => {
+        loadAdminUsers(1).catch((error) =>
+          showToast(`Unable to filter users: ${error.message}`),
+        );
+      }, 250);
     }
 
     async function loadCandidateAccounts(page = candidateUsersPage) {
-      const result = await authRequest(`/api/admin/users?page=${page}&limit=100&role=candidate`);
+      const params = new URLSearchParams({ page: String(page), limit: "100", role: "candidate" });
+      const query = [
+        document.querySelector("#candidate-search").value,
+        document.querySelector("#global-search").value,
+      ].map((value) => value.trim()).filter(Boolean).join(" ");
+      if (query) params.set("q", query);
+      const result = await authRequest(`/api/admin/users?${params}`);
       if (!result || !Array.isArray(result.items) || typeof result.total !== "number") {
         throw new Error("The users API returned an unexpected response.");
       }
       candidateUsersPage = result.page;
       candidateUsersTotal = result.total;
       renderCandidateAccounts(result.items);
-      applySearch(document.querySelector("#global-search").value);
       const lastAccount = Math.min(result.page * result.limit, result.total);
       setText("#candidate-page-summary", `${result.total ? (result.page - 1) * result.limit + 1 : 0}–${lastAccount} of ${result.total} candidate accounts`);
       document.querySelector("#candidate-prev").disabled = result.page <= 1;
       document.querySelector("#candidate-next").disabled = result.page * result.limit >= result.total;
       document.querySelector("#candidate-data-note").textContent = result.total
-        ? "Browse all candidate accounts. Application stage totals use live records."
+        ? "Email verification confirms inbox control, not identity verification; identity documents are not collected."
         : "No candidate accounts are in the database yet.";
+    }
+
+    function filterCandidateAccounts() {
+      if (candidateSearchTimeout) window.clearTimeout(candidateSearchTimeout);
+      candidateSearchTimeout = window.setTimeout(() => {
+        loadCandidateAccounts(1).catch((error) =>
+          showToast(`Unable to search candidate accounts: ${error.message}`),
+        );
+      }, 250);
     }
 
     function renderCandidateAccounts(candidates) {
@@ -2196,6 +2679,7 @@
           candidates.push(...result.items);
           page += 1;
         } while ((page - 1) * 100 < total);
+        await auditAdminExport("candidate_accounts", candidates.length);
         downloadCsv("esllp-candidate-accounts.csv", ["Name", "Email", "Status", "Email verified", "Joined"], candidates.map((user) => [
           user.displayName, user.email, user.isActive ? "Active" : "Inactive", user.emailVerified ? "Yes" : "No", formatDate(user.createdAt)
         ]));
@@ -2243,6 +2727,7 @@
           entries.push(...result.items);
           page += 1;
         } while ((page - 1) * 100 < total);
+        await auditAdminExport("audit_log", entries.length);
         downloadCsv(
           "esllp-audit-log.csv",
           ["Time", "Actor", "Actor email", "Role", "Action", "Target type", "Target ID", "City", "Region", "Country", "IP address", "User agent", "Details"],
@@ -2349,6 +2834,13 @@
       if (!data || !data.metrics || !Array.isArray(data.applicationsByStatus) || !Array.isArray(data.weeklyApplications) || !Array.isArray(data.topJobs) ||
         !Array.isArray(data.applicationsBySource) ||
         !Array.isArray(data.reportDefinitions) ||
+        !data.matchingQuality ||
+        !data.matchingQuality.candidateRecommendationFeedback ||
+        !data.matchingQuality.humanMatchReviews ||
+        !Number.isFinite(data.metrics.totalJobs) ||
+        !Number.isFinite(data.metrics.activeJobs) ||
+        !Number.isFinite(data.metrics.openSupportCases) ||
+        !Number.isFinite(data.metrics.overdueSupportCases) ||
         !data.hiringMetrics || !Number.isFinite(data.hiringMetrics.acceptedOffers) ||
         !Number.isFinite(data.hiringMetrics.averageDaysToAcceptance) ||
         !Number.isFinite(data.hiringMetrics.hires) ||
@@ -2358,10 +2850,15 @@
       adminInsights = data;
       const { metrics } = data;
       [
+        ["active-jobs", metrics.activeJobs],
         ["total-applications", metrics.totalApplications],
         ["scheduled-interviews", metrics.scheduledInterviews],
         ["candidate-count", metrics.candidates],
         ["organization-count", metrics.organizations],
+        ["pending-job-reviews", metrics.pendingJobReviews],
+        ["open-reports", metrics.openReports],
+        ["pending-company-verifications", metrics.pendingCompanyVerifications],
+        ["overdue-support-cases", metrics.overdueSupportCases],
         ["interview-applications", data.applicationsByStatus.find((item) => item.status === "interview")?.count || 0],
         ["offer-applications", data.applicationsByStatus.find((item) => item.status === "offer")?.count || 0],
         ["total-users", metrics.totalUsers]
@@ -2370,7 +2867,14 @@
           element.textContent = String(value);
         });
       });
+      document.querySelector('[data-job-metric="total"]').textContent = String(metrics.totalJobs);
+      document.querySelector('[data-job-metric="active"]').textContent = String(metrics.activeJobs);
+      document.querySelector('[data-job-metric="drafts"]').textContent = String(metrics.totalJobs - metrics.activeJobs);
+      document.querySelector('[data-job-metric="total"]').nextElementSibling.textContent = "Live job records";
+      document.querySelector('[data-job-metric="active"]').nextElementSibling.textContent = "Live published listings";
+      document.querySelector('[data-job-metric="drafts"]').nextElementSibling.textContent = "Inactive or unpublished listings";
       setText('[data-metric-note="total-users"]', "Live user accounts");
+      setText('[data-metric-note="active-jobs"]', "Live published listings");
       setText('[data-metric-note="total-applications"]', "All recorded applications");
       setText('[data-metric-note="scheduled-interviews"]', "Current interview records");
       document.querySelector("#offer-acceptance-days").textContent =
@@ -2387,6 +2891,14 @@
           : "—";
       document.querySelector("#time-to-hire-summary").textContent =
         `Based on ${data.hiringMetrics.hires} employer-reported hire${data.hiringMetrics.hires === 1 ? "" : "s"}`;
+      const matchingQuality = data.matchingQuality;
+      const recommendationFeedback =
+        matchingQuality.candidateRecommendationFeedback;
+      const humanMatchReviews = matchingQuality.humanMatchReviews;
+      document.querySelector("#matching-quality-summary").textContent =
+       `Last ${matchingQuality.windowDays} days: ${recommendationFeedback.feedbackCount} voluntary candidate response(s), counting the latest response per candidate/job (${recommendationFeedback.helpful} marked relevant, ${recommendationFeedback.notHelpful} marked not relevant); ${humanMatchReviews.reviewCount} human match review(s) (${humanMatchReviews.followUpCount} follow-up, ${humanMatchReviews.notRelevantCount} marked not relevant, ${humanMatchReviews.reviewedCount} reviewed); ${matchingQuality.employerMatchResultViews} employer match-result view(s). ${recommendationFeedback.helpfulPercent === null ? "No relevance rate is available yet." : `${recommendationFeedback.helpfulPercent}% of latest submitted responses marked recommendations relevant.`} These are activity and voluntary-feedback signals, not a representative accuracy measure or fairness evaluation.`;
+      document.querySelector("#matching-fairness-note").textContent =
+        `${matchingQuality.fairnessEvaluation} ${matchingQuality.limitation}`;
 
       const reportGrid = document.querySelector("#view-analytics .report-grid");
       const configuredReports = new Map(
@@ -2536,13 +3048,38 @@
       renderInsights(await authRequest("/api/admin/insights"));
     }
 
-    async function loadAdminCompanies() {
-      const [companies, verificationRequests] = await Promise.all([
-        authRequest("/api/admin/companies"),
-        authRequest("/api/admin/employers/organizations/verification"),
+    async function loadAdminCompanies(page = companiesPage) {
+      const companyParams = new URLSearchParams({ page: String(page), limit: "25" });
+      const companyQuery = [
+        document.querySelector("#company-search").value,
+        document.querySelector("#global-search").value,
+      ].map((value) => value.trim()).filter(Boolean).join(" ");
+      if (companyQuery) companyParams.set("q", companyQuery);
+      const verificationParams = new URLSearchParams({
+        page: String(companyVerificationPage),
+        limit: "25",
+      });
+      const [companiesResult, verificationRequests] = await Promise.all([
+        authRequest(`/api/admin/companies?${companyParams}`),
+        authRequest(`/api/admin/employers/organizations/verification?${verificationParams}`),
       ]);
-      if (!Array.isArray(companies)) throw new Error("The companies API returned an unexpected response.");
-      if (!Array.isArray(verificationRequests)) throw new Error("The company-verification API returned an unexpected response.");
+      if (!companiesResult || !Array.isArray(companiesResult.items) || typeof companiesResult.total !== "number") {
+        throw new Error("The companies API returned an unexpected response.");
+      }
+      if (!verificationRequests || !Array.isArray(verificationRequests.items) || typeof verificationRequests.total !== "number") {
+        throw new Error("The company-verification API returned an unexpected response.");
+      }
+      companiesPage = companiesResult.page;
+      const companies = companiesResult.items;
+      companyVerificationPage = verificationRequests.page;
+      companyVerificationTotal = verificationRequests.total;
+      const verificationItems = verificationRequests.items;
+      setText("#companies-page-summary", `${companiesResult.total ? (companiesResult.page - 1) * companiesResult.limit + 1 : 0}–${Math.min(companiesResult.page * companiesResult.limit, companiesResult.total)} of ${companiesResult.total} companies`);
+      document.querySelector("#companies-prev").disabled = companiesResult.page <= 1;
+      document.querySelector("#companies-next").disabled = companiesResult.page * companiesResult.limit >= companiesResult.total;
+      setText("#company-verification-page-summary", `${verificationRequests.total ? (verificationRequests.page - 1) * verificationRequests.limit + 1 : 0}–${Math.min(verificationRequests.page * verificationRequests.limit, verificationRequests.total)} of ${verificationRequests.total} requests`);
+      document.querySelector("#company-verification-prev").disabled = verificationRequests.page <= 1;
+      document.querySelector("#company-verification-next").disabled = verificationRequests.page * verificationRequests.limit >= verificationRequests.total;
       const body = document.querySelector("#companies-table-body");
       body.replaceChildren();
       companies.forEach((company) => {
@@ -2564,7 +3101,7 @@
       });
       const verificationBody = document.querySelector("#company-verification-body");
       verificationBody.replaceChildren();
-      verificationRequests.forEach((company) => {
+      verificationItems.forEach((company) => {
         const row = document.createElement("tr");
         const values = [
           company.name,
@@ -2594,6 +3131,9 @@
               });
               setInlineFeedback("#company-verification-feedback", `${company.name} was ${status}.`, "success");
               showOperationToast(`Company ${status}.`);
+              if (verificationItems.length === 1 && companyVerificationPage > 1) {
+                companyVerificationPage -= 1;
+              }
               await loadAdminCompanies();
               await loadAuditLogs(1);
             } catch (error) {
@@ -2608,7 +3148,7 @@
         row.append(actions);
         verificationBody.append(row);
       });
-      if (!verificationRequests.length) {
+      if (!verificationItems.length) {
         const row = document.createElement("tr");
         const cell = document.createElement("td");
         cell.colSpan = 5;
@@ -2617,14 +3157,14 @@
         verificationBody.append(row);
       }
       const note = document.querySelector("#companies-data-note");
-      note.hidden = companies.length > 0;
-      note.textContent = companies.length ? "" : "No employer organizations are registered yet.";
+      note.hidden = companiesResult.total > 0;
+      note.textContent = companiesResult.total ? "" : "No employer organizations match this search.";
       await loadFeaturedPlacements();
     }
 
     async function loadFeaturedPlacements() {
       const [jobs, placements] = await Promise.all([
-        authRequest("/api/admin/jobs"),
+        fetchAllAdminJobs(),
         authRequest("/api/admin/jobs/featured-placements"),
       ]);
       if (!Array.isArray(jobs) || !Array.isArray(placements)) {
@@ -2649,7 +3189,10 @@
           placement.placementType,
           `${formatDate(placement.startsAt)} – ${formatDate(placement.endsAt)}`,
           placement.status,
-          placement.paymentReference || "—",
+          placement.fundingType === "complimentary"
+            ? `Complimentary: ${placement.complimentaryReason || "Reason unavailable"}`
+            : `Reference: ${placement.paymentReference || "—"} (capture not verified here)`,
+          placement.cancellationReason || "—",
         ].forEach((value) => {
           const cell = document.createElement("td");
           cell.textContent = value;
@@ -2662,12 +3205,17 @@
           cancel.type = "button";
           cancel.textContent = "Cancel";
           cancel.addEventListener("click", async () => {
-            if (!window.confirm(`Cancel the ${placement.placementType} placement for ${placement.jobTitle}?`)) return;
+            const reason = window.prompt(`Why are you cancelling the ${placement.placementType} placement for ${placement.jobTitle}?`);
+            if (reason === null) return;
+            if (reason.trim().length < 5) {
+              showOperationToast("Enter a cancellation reason of at least 5 characters.", "error");
+              return;
+            }
             cancel.disabled = true;
             try {
               await authRequest(`/api/admin/jobs/featured-placements/${placement.id}/cancel`, {
                 method: "PATCH",
-                body: JSON.stringify({}),
+                body: JSON.stringify({ reason: reason.trim() }),
               });
               await loadFeaturedPlacements();
               showOperationToast("Featured placement cancelled.");
@@ -2713,15 +3261,491 @@
         : `${currency} ${value}`;
     }
 
+    async function reconcileLivePayment(paymentSource, reference, feedback) {
+      feedback.dataset.state = "";
+      feedback.textContent = "Checking the payment provider…";
+      try {
+        const result = await authRequest("/api/admin/commercial/reconcile/payment", {
+          method: "POST",
+          body: JSON.stringify({ paymentSource, reference }),
+        });
+        if (result.reconciled) {
+          feedback.textContent = "Payment details match the local ledger.";
+        } else if (result.discrepancies) {
+          const issues = Object.entries(result.discrepancies)
+            .filter(([, differs]) => differs)
+            .map(([field]) => field);
+          feedback.textContent = `Discrepancies found: ${issues.join(", ") || "status"}. Review the provider and ledger records.`;
+          feedback.dataset.state = "error";
+        } else {
+          feedback.textContent = "The local record has no provider payment ID; verify it manually.";
+          feedback.dataset.state = "error";
+        }
+      } catch (error) {
+        feedback.textContent = error instanceof Error ? error.message : "Unable to reconcile this payment.";
+        feedback.dataset.state = "error";
+      }
+    }
+
+    function renderPaymentCoupons(coupons) {
+      const body = document.querySelector("#payment-coupons-body");
+      body.replaceChildren();
+      coupons.forEach((coupon) => {
+        const row = document.createElement("tr");
+        const code = document.createElement("td");
+        code.textContent = coupon.code;
+        const discountCell = document.createElement("td");
+        const discountType = document.createElement("select");
+        discountType.setAttribute("aria-label", `${coupon.code} discount type`);
+        [["percentage", "Percent"], ["fixed", "Fixed INR"]].forEach(([value, label]) => {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = label;
+          discountType.append(option);
+        });
+        discountType.value = coupon.discountType;
+        const discountValue = document.createElement("input");
+        discountValue.type = "number";
+        discountValue.min = "0.01";
+        discountValue.step = "0.01";
+        discountValue.value = coupon.discountType === "percentage"
+          ? String(coupon.discountValuePaise / 100)
+          : String(coupon.discountValuePaise / 100);
+        discountValue.setAttribute("aria-label", `${coupon.code} discount value`);
+        discountCell.append(discountType, discountValue);
+        const limitCell = document.createElement("td");
+        const limit = document.createElement("input");
+        limit.type = "number";
+        limit.min = "1";
+        limit.step = "1";
+        limit.placeholder = "Unlimited";
+        limit.value = coupon.maxRedemptions == null ? "" : String(coupon.maxRedemptions);
+        limit.setAttribute("aria-label", `${coupon.code} redemption limit`);
+        limitCell.append(limit, document.createTextNode(` · ${coupon.redeemedCount} used · ${coupon.reservedCount} reserved`));
+        const activeCell = document.createElement("td");
+        const active = document.createElement("input");
+        active.type = "checkbox";
+        active.checked = coupon.isActive;
+        active.setAttribute("aria-label", `${coupon.code} active`);
+        activeCell.append(active);
+        const actionCell = document.createElement("td");
+        const save = document.createElement("button");
+        save.className = "button button-primary";
+        save.type = "button";
+        save.textContent = "Save";
+        save.addEventListener("click", async () => {
+          save.disabled = true;
+          try {
+            const value = Number(discountValue.value);
+            await authRequest(`/api/admin/commercial/coupons/${coupon.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                discountType: discountType.value,
+                discountValuePaise: Math.round(value * 100),
+                maxRedemptions: limit.value === "" ? null : Number(limit.value),
+                isActive: active.checked,
+              }),
+            });
+            await loadAdminCandidatePremium();
+            showToast(`Coupon ${coupon.code} updated.`, "success");
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : "Unable to update coupon.", "error");
+            save.disabled = false;
+          }
+        });
+        actionCell.append(save);
+        row.append(code, discountCell, limitCell, activeCell, actionCell);
+        body.append(row);
+      });
+      if (!coupons.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 5;
+        cell.textContent = "No candidate-service coupons have been created.";
+        row.append(cell);
+        body.append(row);
+      }
+    }
+
+    function renderPaymentRefunds(refunds) {
+      const body = document.querySelector("#payment-refunds-body");
+      body.replaceChildren();
+      refunds.forEach((refund) => {
+        const row = document.createElement("tr");
+        const requested = document.createElement("td");
+        requested.textContent = formatDate(refund.createdAt, { dateStyle: "medium", timeStyle: "short" });
+        const payment = document.createElement("td");
+        payment.textContent = `${refund.paymentSource} · ${refund.paymentReference}`;
+        const amount = document.createElement("td");
+        amount.textContent = formatRevenueAmount(refund.amountPaise / 100);
+        const status = document.createElement("td");
+        status.textContent = refund.status;
+        const provider = document.createElement("td");
+        provider.textContent = refund.processingError || refund.providerRefundId || "—";
+        const actions = document.createElement("td");
+        if (refund.status === "pending") {
+          ["approved", "rejected"].forEach((decision) => {
+            const button = document.createElement("button");
+            button.className = decision === "approved" ? "button button-primary" : "button";
+            button.type = "button";
+            button.textContent = decision === "approved" ? "Approve" : "Reject";
+            button.addEventListener("click", async () => {
+              const reviewNote = window.prompt(`Required reviewer note to ${decision} this refund:`);
+              if (reviewNote === null) return;
+              if (reviewNote.trim().length < 3) {
+                showToast("Enter a reviewer note of at least three characters.", "error");
+                return;
+              }
+              button.disabled = true;
+              try {
+                await authRequest(`/api/admin/commercial/refunds/${refund.id}`, {
+                  method: "PATCH",
+                  body: JSON.stringify({ status: decision, reviewNote: reviewNote.trim() }),
+                });
+                await loadAdminCandidatePremium();
+                showToast(`Refund ${decision}.`, "success");
+              } catch (error) {
+                showToast(error instanceof Error ? error.message : "Unable to review refund.", "error");
+                button.disabled = false;
+              }
+            });
+            actions.append(button);
+          });
+        } else if (["processing", "failed"].includes(refund.status)) {
+          const reconcile = document.createElement("button");
+          reconcile.className = "button";
+          reconcile.type = "button";
+          reconcile.textContent = "Reconcile";
+          reconcile.addEventListener("click", async () => {
+            reconcile.disabled = true;
+            try {
+              const result = await authRequest(`/api/admin/commercial/refunds/${refund.id}/reconcile`, {
+                method: "POST",
+              });
+              await loadAdminCandidatePremium();
+              showToast(result.found ? `Provider refund status: ${result.refund.status}.` : result.message, result.found ? "success" : "error");
+            } catch (error) {
+              showToast(error instanceof Error ? error.message : "Unable to reconcile refund.", "error");
+              reconcile.disabled = false;
+            }
+          });
+          actions.append(reconcile);
+        } else {
+          actions.textContent = refund.reviewNote || "—";
+        }
+        row.append(requested, payment, amount, status, provider, actions);
+        body.append(row);
+      });
+      if (!refunds.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 6;
+        cell.textContent = "No refund requests yet.";
+        row.append(cell);
+        body.append(row);
+      }
+    }
+
+    function renderEmployerCommercialProducts(products) {
+      const body = document.querySelector("#employer-commercial-products-body");
+      body.replaceChildren();
+      products.forEach((product) => {
+        const row = document.createElement("tr");
+        const name = document.createElement("td");
+        name.textContent = `${product.name} · ${product.key}`;
+        const description = document.createElement("td");
+        description.textContent = product.description;
+        const priceCell = document.createElement("td");
+        const price = document.createElement("input");
+        price.type = "number";
+        price.min = "0.01";
+        price.max = "10000000";
+        price.step = "0.01";
+        price.value = product.amountInr ?? "";
+        price.setAttribute("aria-label", `${product.name} price in INR`);
+        priceCell.append(price);
+        const enabledCell = document.createElement("td");
+        const enabled = document.createElement("input");
+        enabled.type = "checkbox";
+        enabled.checked = product.enabled;
+        enabled.setAttribute("aria-label", `${product.name} available`);
+        enabledCell.append(enabled);
+        const action = document.createElement("td");
+        const save = document.createElement("button");
+        save.className = "button button-primary";
+        save.type = "button";
+        save.textContent = "Save";
+        save.addEventListener("click", async () => {
+          save.disabled = true;
+          try {
+            await authRequest(`/api/admin/commercial/products/${encodeURIComponent(product.key)}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                amountInr: price.value === "" ? null : Number(price.value),
+                enabled: enabled.checked,
+              }),
+            });
+            await loadAdminCandidatePremium();
+            showToast(`${product.name} settings saved.`, "success");
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : "Unable to update product.", "error");
+            save.disabled = false;
+          }
+        });
+        action.append(save);
+        row.append(name, description, priceCell, enabledCell, action);
+        body.append(row);
+      });
+      if (!products.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 5;
+        cell.textContent = "No employer one-time products are configured.";
+        row.append(cell);
+        body.append(row);
+      }
+    }
+
+    function renderEmployerCommercialRequests(requests) {
+      const body = document.querySelector("#employer-commercial-requests-body");
+      body.replaceChildren();
+      const transitions = {
+        submitted: ["reviewing", "declined"],
+        reviewing: ["quoted", "declined"],
+        quoted: ["reviewing", "declined"],
+        accepted: ["in_progress", "fulfilled"],
+        in_progress: ["fulfilled"],
+        fulfilled: [],
+        declined: [],
+        cancelled: [],
+      };
+      requests.forEach((request) => {
+        const row = document.createElement("tr");
+        const submitted = document.createElement("td");
+        submitted.textContent = new Date(request.createdAt).toLocaleString();
+        const company = document.createElement("td");
+        company.textContent = `${request.organizationName} · ${request.requesterEmail || "account unavailable"}`;
+        const type = document.createElement("td");
+        type.textContent = `${String(request.requestType).replaceAll("_", " ")} · ${request.title}`;
+        const details = document.createElement("td");
+        details.textContent = request.details;
+        const statusCell = document.createElement("td");
+        const status = document.createElement("select");
+        const allowed = [request.status, ...(transitions[request.status] || [])];
+        allowed.forEach((value) => {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = value.replaceAll("_", " ");
+          status.append(option);
+        });
+        status.value = request.status;
+        status.setAttribute("aria-label", `Request ${request.id} status`);
+        statusCell.append(status);
+        const quoteCell = document.createElement("td");
+        const quote = document.createElement("input");
+        quote.type = "number";
+        quote.min = "0.01";
+        quote.max = "10000000";
+        quote.step = "0.01";
+        quote.value = request.quotedAmountInr ?? "";
+        quote.placeholder = "Quote INR";
+        quote.setAttribute("aria-label", `Request ${request.id} quote in INR`);
+        const quoteExpiry = document.createElement("input");
+        quoteExpiry.type = "datetime-local";
+        if (request.quoteExpiresAt) {
+          const local = new Date(request.quoteExpiresAt);
+          quoteExpiry.value = new Date(local.getTime() - local.getTimezoneOffset() * 60000)
+            .toISOString()
+            .slice(0, 16);
+        }
+        quoteExpiry.setAttribute("aria-label", `Request ${request.id} quote expiry`);
+        quoteCell.append(quote, quoteExpiry);
+        const customerCell = document.createElement("td");
+        const customerNote = document.createElement("textarea");
+        customerNote.maxLength = 1000;
+        customerNote.value = request.customerNote || "";
+        customerNote.setAttribute("aria-label", `Request ${request.id} customer note`);
+        customerCell.append(customerNote);
+        const internalCell = document.createElement("td");
+        const internalNote = document.createElement("textarea");
+        internalNote.maxLength = 5000;
+        internalNote.value = request.internalNote || "";
+        internalNote.setAttribute("aria-label", `Request ${request.id} internal note`);
+        internalCell.append(internalNote);
+        const actionCell = document.createElement("td");
+        const save = document.createElement("button");
+        save.className = "button button-primary";
+        save.type = "button";
+        save.textContent = "Update";
+        save.addEventListener("click", async () => {
+          save.disabled = true;
+          try {
+            const payload = {
+              status: status.value,
+              customerNote: customerNote.value.trim() || null,
+              internalNote: internalNote.value.trim() || null,
+            };
+            if (status.value === "quoted") {
+              payload.quoteAmountInr = quote.value === "" ? undefined : Number(quote.value);
+              payload.quoteExpiresAt = quoteExpiry.value
+                ? new Date(quoteExpiry.value).toISOString()
+                : undefined;
+            }
+            await authRequest(`/api/admin/commercial/requests/${request.id}`, {
+              method: "PATCH",
+              body: JSON.stringify(payload),
+            });
+            await loadAdminCandidatePremium();
+            showToast("Commercial request updated.", "success");
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : "Unable to update request.", "error");
+            save.disabled = false;
+          }
+        });
+        actionCell.append(save);
+        row.append(submitted, company, type, details, statusCell, quoteCell, customerCell, internalCell, actionCell);
+        body.append(row);
+      });
+      if (!requests.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 9;
+        cell.textContent = "No commercial requests have been submitted.";
+        row.append(cell);
+        body.append(row);
+      }
+    }
+
+    function renderEmployerCommercialRevenue(revenue) {
+      const productsBody = document.querySelector("#employer-commercial-revenue-products-body");
+      productsBody.replaceChildren();
+      revenue.byProduct.forEach((product) => {
+        const row = document.createElement("tr");
+        [
+          product.productName,
+          product.currency,
+          product.paidOrders,
+          formatEmployerAmount(product.grossAmount, product.currency),
+          formatEmployerAmount(product.refundedAmount, product.currency),
+          formatEmployerAmount(product.netAmount, product.currency),
+        ].forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.append(cell);
+        });
+        productsBody.append(row);
+      });
+      if (!revenue.byProduct.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 6;
+        cell.textContent = "No paid employer one-time orders yet.";
+        row.append(cell);
+        productsBody.append(row);
+      }
+      const monthsBody = document.querySelector("#employer-commercial-revenue-months-body");
+      monthsBody.replaceChildren();
+      revenue.monthly.forEach((month) => {
+        const row = document.createElement("tr");
+        [
+          month.month,
+          month.currency,
+          month.paidOrders,
+          formatEmployerAmount(month.netAmount, month.currency),
+        ].forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.append(cell);
+        });
+        monthsBody.append(row);
+      });
+      if (!revenue.monthly.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 4;
+        cell.textContent = "No paid employer one-time orders in the last 12 months.";
+        row.append(cell);
+        monthsBody.append(row);
+      }
+    }
+
+    function renderEmployerCommercialRecoveryOrders(orders) {
+      const body = document.querySelector("#employer-commercial-recovery-body");
+      body.replaceChildren();
+      orders.forEach((order) => {
+        const row = document.createElement("tr");
+        const values = [
+          new Date(order.updatedAt).toLocaleString(),
+          order.organizationName,
+          order.productName,
+          formatEmployerAmount(order.amountInr, order.currency),
+          order.paymentId || "Payment ID unavailable",
+          `${order.status.replaceAll("_", " ")}${order.fulfillmentNote ? ` · ${order.fulfillmentNote}` : ""}`,
+        ];
+        values.forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.append(cell);
+        });
+        const actionCell = document.createElement("td");
+        const retry = document.createElement("button");
+        retry.className = "button button-primary";
+        retry.type = "button";
+        retry.textContent = "Retry fulfillment";
+        retry.addEventListener("click", async () => {
+          retry.disabled = true;
+          try {
+            const result = await authRequest(
+              `/api/admin/employer-commercial/orders/${order.id}/retry-fulfillment`,
+              { method: "POST" },
+            );
+            await loadAdminCandidatePremium();
+            showToast(
+              result.status === "completed"
+                ? "Commercial order fulfillment completed."
+                : result.fulfillmentNote || "Order still needs review.",
+              result.status === "completed" ? "success" : "error",
+            );
+          } catch (error) {
+            showToast(
+              error instanceof Error ? error.message : "Unable to retry fulfillment.",
+              "error",
+            );
+            retry.disabled = false;
+          }
+        });
+        actionCell.append(retry);
+        row.append(actionCell);
+        body.append(row);
+      });
+      if (!orders.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 7;
+        cell.textContent = "No captured orders currently need fulfillment recovery.";
+        row.append(cell);
+        body.append(row);
+      }
+    }
+
     async function loadAdminCandidatePremium() {
-      const [products, orders, revenue, employerRevenue, reconciliation] = await Promise.all([
+      const [products, orders, revenue, employerRevenue, reconciliation, coupons, refunds, commercialProducts, commercialRevenue, commercialRequests, commercialRecoveryOrders] = await Promise.all([
         authRequest("/api/admin/candidate-premium/products"),
         authRequest("/api/admin/candidate-premium/orders"),
         authRequest("/api/admin/candidate-premium/revenue"),
         authRequest("/api/admin/revenue/employer-subscriptions"),
         authRequest("/api/admin/revenue/reconciliation"),
+        authRequest("/api/admin/commercial/coupons"),
+        authRequest("/api/admin/commercial/refunds"),
+        authRequest("/api/admin/commercial/products"),
+        authRequest("/api/admin/commercial/revenue"),
+        authRequest("/api/admin/commercial/requests"),
+        authRequest("/api/admin/employer-commercial/action-required"),
       ]);
       if (!Array.isArray(products) || !Array.isArray(orders) ||
+        !Array.isArray(coupons) || !Array.isArray(refunds) ||
+        !Array.isArray(commercialProducts) || !Array.isArray(commercialRequests) ||
+        !Array.isArray(commercialRecoveryOrders) ||
         revenue?.currency !== "INR" || !revenue.totals ||
         !/^\d+$/.test(revenue.totals.paidOrders) ||
         !/^\d+$/.test(revenue.totals.pendingOrders) ||
@@ -2754,10 +3778,41 @@
           /^\d{4}-\d{2}$/.test(month.month) &&
           /^\d+$/.test(month.paidOrders) &&
           /^\d+(?:\.\d{1,2})?$/.test(month.netAmount)) ||
+        commercialRevenue?.scope !== "employer_commercial_orders" ||
+        !Array.isArray(commercialRevenue.byProduct) ||
+        !commercialRevenue.byProduct.every((product) =>
+          typeof product.productKey === "string" &&
+          /^[A-Z]{3}$/.test(product.currency) &&
+          /^\d+$/.test(product.paidOrders) &&
+          /^\d+(?:\.\d{1,2})?$/.test(product.grossAmount) &&
+          /^\d+(?:\.\d{1,2})?$/.test(product.refundedAmount) &&
+          /^\d+(?:\.\d{1,2})?$/.test(product.netAmount)) ||
+        !Array.isArray(commercialRevenue.monthly) ||
+        !commercialRevenue.monthly.every((month) =>
+          /^\d{4}-\d{2}$/.test(month.month) &&
+          /^[A-Z]{3}$/.test(month.currency) &&
+          /^\d+$/.test(month.paidOrders) &&
+          /^\d+(?:\.\d{1,2})?$/.test(month.netAmount)) ||
+        !commercialProducts.every((product) =>
+          typeof product.key === "string" &&
+          typeof product.name === "string" &&
+          typeof product.description === "string" &&
+          (product.amountInr === null || Number.isFinite(product.amountInr)) &&
+          typeof product.enabled === "boolean") ||
+        !commercialRecoveryOrders.every((order) =>
+          Number.isSafeInteger(order.id) &&
+          typeof order.organizationName === "string" &&
+          typeof order.productName === "string" &&
+          Number.isFinite(order.amountInr) &&
+          order.currency === "INR" &&
+          (order.paymentId === null || typeof order.paymentId === "string") &&
+          ["action_required", "fulfilling"].includes(order.status) &&
+          (order.fulfillmentNote === null || typeof order.fulfillmentNote === "string") &&
+          !Number.isNaN(Date.parse(order.updatedAt))) ||
         reconciliation?.limit !== 500 ||
         !Array.isArray(reconciliation.items) ||
         !reconciliation.items.every((item) =>
-          ["candidate_service", "employer_subscription"].includes(item.source) &&
+          ["candidate_service", "employer_subscription", "employer_commercial"].includes(item.source) &&
           (item.gatewayPaymentId === null || typeof item.gatewayPaymentId === "string") &&
           typeof item.gatewayReferenceId === "string" &&
           (item.invoiceId === null || typeof item.invoiceId === "string") &&
@@ -2768,6 +3823,12 @@
         throw new Error("The revenue API returned an unexpected response.");
       }
 
+      renderPaymentCoupons(coupons);
+      renderPaymentRefunds(refunds);
+      renderEmployerCommercialProducts(commercialProducts);
+      renderEmployerCommercialRequests(commercialRequests);
+      renderEmployerCommercialRevenue(commercialRevenue);
+      renderEmployerCommercialRecoveryOrders(commercialRecoveryOrders);
       adminPaymentReconciliationItems = reconciliation.items;
       const reconciliationBody = document.querySelector("#payment-reconciliation-body");
       reconciliationBody.replaceChildren();
@@ -2775,7 +3836,14 @@
         const row = document.createElement("tr");
         const source = item.source === "candidate_service"
           ? "Candidate service"
-          : "Employer subscription";
+          : item.source === "employer_subscription"
+            ? "Employer subscription"
+            : "Employer one-time purchase";
+        const paymentSource = item.source === "candidate_service"
+          ? "candidate"
+          : item.source === "employer_subscription"
+            ? "employer"
+            : "commercial";
         const paidAt = item.paidAt
           ? formatDate(item.paidAt, { dateStyle: "medium", timeStyle: "short" })
           : "Unknown";
@@ -2792,6 +3860,58 @@
           cell.textContent = value;
           row.append(cell);
         });
+        const actionCell = document.createElement("td");
+        if (item.invoiceId && item.gatewayPaymentId) {
+          const invoice = document.createElement("button");
+          invoice.className = "button";
+          invoice.type = "button";
+          invoice.textContent = "Invoice";
+          invoice.addEventListener("click", async () => {
+            const invoiceWindow = window.open("about:blank", "_blank");
+            if (!invoiceWindow) {
+              showToast("Allow pop-ups to open the invoice.", "error");
+              return;
+            }
+            invoiceWindow.opener = null;
+            invoice.disabled = true;
+            try {
+              const result = await authRequest("/api/admin/commercial/invoices/access", {
+                method: "POST",
+                body: JSON.stringify({
+                  paymentSource,
+                  paymentReference: item.gatewayPaymentId,
+                }),
+              });
+              const invoiceUrl = new URL(result.invoiceUrl);
+              if (invoiceUrl.protocol !== "https:" || !["rzp.io", "razorpay.com"].some((host) => invoiceUrl.hostname === host || invoiceUrl.hostname.endsWith(`.${host}`))) {
+                throw new Error("The invoice link is not a trusted HTTPS URL.");
+              }
+              invoiceWindow.location.href = invoiceUrl.href;
+            } catch (error) {
+              invoiceWindow.close();
+              showToast(error instanceof Error ? error.message : "Unable to open invoice.", "error");
+            } finally {
+              invoice.disabled = false;
+            }
+          });
+          actionCell.append(invoice);
+        }
+        if (item.gatewayPaymentId) {
+          const reconcile = document.createElement("button");
+          reconcile.className = "button";
+          reconcile.type = "button";
+          reconcile.textContent = "Live check";
+          reconcile.addEventListener("click", () => {
+            const feedback = document.querySelector("#payment-live-reconciliation-feedback");
+            document.querySelector('#payment-live-reconciliation-form [name="paymentSource"]').value = paymentSource;
+            document.querySelector('#payment-live-reconciliation-form [name="reference"]').value = item.gatewayPaymentId;
+            void reconcileLivePayment(paymentSource, item.gatewayPaymentId, feedback);
+          });
+          actionCell.append(reconcile);
+        } else {
+          actionCell.textContent = "Manual review";
+        }
+        row.append(actionCell);
         reconciliationBody.append(row);
       });
       document.querySelector("#payment-reconciliation-summary").textContent =
@@ -3066,6 +4186,28 @@
           }
         });
         actionCell.append(note, save);
+        if (order.invoiceAvailable) {
+          const invoice = document.createElement("button");
+          invoice.className = "button";
+          invoice.type = "button";
+          invoice.textContent = "View invoice";
+          invoice.addEventListener("click", async () => {
+            invoice.disabled = true;
+            try {
+              const result = await authRequest(`/api/admin/candidate-premium/orders/${order.id}/invoice`);
+              const invoiceUrl = new URL(result.invoiceUrl);
+              if (invoiceUrl.protocol !== "https:" || !["rzp.io", "razorpay.com"].some((host) => invoiceUrl.hostname === host || invoiceUrl.hostname.endsWith(`.${host}`))) {
+                throw new Error("The invoice link is not a trusted HTTPS URL.");
+              }
+              window.open(invoiceUrl.href, "_blank", "noopener,noreferrer");
+            } catch (error) {
+              showToast(error instanceof Error ? error.message : "Unable to open invoice.", "error");
+            } finally {
+              invoice.disabled = false;
+            }
+          });
+          actionCell.append(invoice);
+        }
         row.append(purchased, service, candidate, amount, payment, fulfillmentCell, actionCell);
         ordersBody.append(row);
       });
@@ -3074,7 +4216,7 @@
       if (!orders.length) {
         const row = document.createElement("tr");
         const empty = document.createElement("td");
-        empty.colSpan = 7;
+        empty.colSpan = 8;
         empty.textContent = "No candidate service orders yet.";
         row.append(empty);
         ordersBody.append(row);
@@ -3159,6 +4301,8 @@
         `${location.origin}${configuration.employerWebhookPath}`;
       document.querySelector("#razorpay-candidate-webhook-path").textContent =
         `${location.origin}${configuration.candidateWebhookPath}`;
+      document.querySelector("#razorpay-commercial-webhook-path").textContent =
+        `${location.origin}${configuration.commercialWebhookPath}`;
     }
 
     async function loadPlatformConfiguration() {
@@ -3258,7 +4402,7 @@
         const title = document.createElement("h2");
         title.textContent = template.name;
         const state = document.createElement("span");
-        state.textContent = template.customized ? "Customized" : "Using defaults";
+        state.textContent = `${template.customized ? "Customized" : "Using defaults"} · v${template.version}`;
         heading.append(title, state);
         const form = document.createElement("form");
         form.className = "notification-template-form";
@@ -3282,6 +4426,35 @@
         const placeholders = document.createElement("p");
         placeholders.className = "demo-note";
         placeholders.textContent = `Available placeholders: ${template.placeholders.map((value) => `{{${value}}}`).join(", ") || "none"}`;
+        const previewFields = document.createElement("div");
+        previewFields.className = "form-row";
+        previewFields.setAttribute("aria-label", "Preview values");
+        const previewLabel = document.createElement("strong");
+        previewLabel.textContent = "Text-only preview values";
+        previewFields.append(previewLabel);
+        const previewValues = {};
+        template.placeholders.forEach((placeholder) => {
+          const label = document.createElement("label");
+          label.textContent = `{{${placeholder}}}`;
+          const value = document.createElement("input");
+          value.type = "text";
+          value.maxLength = 1000;
+          value.name = placeholder;
+          value.autocomplete = "off";
+          label.append(value);
+          previewFields.append(label);
+          previewValues[placeholder] = value;
+        });
+        const previewResult = document.createElement("article");
+        previewResult.className = "panel";
+        previewResult.hidden = true;
+        const previewSubject = document.createElement("p");
+        const previewBody = document.createElement("pre");
+        const previewWarnings = document.createElement("p");
+        previewResult.append(previewSubject, previewBody, previewWarnings);
+        const historyPanel = document.createElement("article");
+        historyPanel.className = "panel";
+        historyPanel.hidden = true;
         addField("subject", "Email subject", template.subject, false, 300);
         addField("body", "Plain-text message", template.body, true, 10000);
         addField("reason", "Reason for change", "", false, 500);
@@ -3300,8 +4473,73 @@
         reset.type = "button";
         reset.dataset.resetTemplate = "";
         reset.textContent = "Restore default";
-        actions.append(save, reset);
-        form.append(placeholders, feedback, actions);
+        const previewButton = document.createElement("button");
+        previewButton.className = "button";
+        previewButton.type = "button";
+        previewButton.textContent = "Preview text";
+        const historyButton = document.createElement("button");
+        historyButton.className = "button";
+        historyButton.type = "button";
+        historyButton.textContent = "Version history";
+        actions.append(save, reset, previewButton, historyButton);
+        form.append(placeholders, previewFields, previewResult, historyPanel, feedback, actions);
+        previewButton.addEventListener("click", async () => {
+          try {
+            const values = Object.fromEntries(
+              Object.entries(previewValues).map(([name, input]) => [name, input.value]),
+            );
+            const preview = await authRequest(`/api/admin/notification-templates/${encodeURIComponent(template.key)}/preview`, {
+              method: "POST",
+              body: JSON.stringify({
+                values,
+                subject: form.elements.subject.value,
+                body: form.elements.body.value,
+              }),
+            });
+            previewSubject.textContent = `Subject: ${preview.subject}`;
+            previewBody.textContent = preview.body;
+            previewWarnings.textContent = [
+              preview.missingPlaceholders.length
+                ? `Template is missing required placeholders: ${preview.missingPlaceholders.map((value) => `{{${value}}}`).join(", ")}.`
+                : "",
+              preview.missingValues.length
+                ? `Supply preview values for: ${preview.missingValues.map((value) => `{{${value}}}`).join(", ")}.`
+                : "",
+            ].filter(Boolean).join(" ");
+            previewWarnings.dataset.state = previewWarnings.textContent ? "error" : "success";
+            previewResult.hidden = false;
+          } catch (error) {
+            previewResult.hidden = false;
+            previewSubject.textContent = "Preview unavailable.";
+            previewBody.textContent = "";
+            previewWarnings.textContent = error instanceof Error ? error.message : "Unable to preview template.";
+            previewWarnings.dataset.state = "error";
+          }
+        });
+        historyButton.addEventListener("click", async () => {
+          try {
+            const revisions = await authRequest(`/api/admin/notification-templates/${encodeURIComponent(template.key)}/versions`);
+            historyPanel.replaceChildren();
+            const heading = document.createElement("h3");
+            heading.textContent = "Saved template versions";
+            historyPanel.append(heading);
+            revisions.forEach((revision) => {
+              const details = document.createElement("details");
+              const summary = document.createElement("summary");
+              summary.textContent = `Version ${revision.version} · ${formatDate(revision.createdAt, { dateStyle: "medium", timeStyle: "short" })} · ${revision.reason}`;
+              const subjectText = document.createElement("p");
+              subjectText.textContent = `Subject: ${revision.subject}`;
+              const bodyText = document.createElement("pre");
+              bodyText.textContent = revision.body;
+              details.append(summary, subjectText, bodyText);
+              historyPanel.append(details);
+            });
+            historyPanel.hidden = false;
+          } catch (error) {
+            historyPanel.textContent = error instanceof Error ? error.message : "Unable to load version history.";
+            historyPanel.hidden = false;
+          }
+        });
         form.addEventListener("submit", async (event) => {
           event.preventDefault();
           if (!form.reportValidity()) return;
@@ -3325,6 +4563,7 @@
             });
             form.elements.reason.value = "";
             state.textContent = updated.customized ? "Customized" : "Using defaults";
+            state.textContent += ` · v${updated.version}`;
             feedback.textContent = "Template saved and audited.";
             feedback.dataset.state = "success";
           } catch (error) {
@@ -3356,6 +4595,7 @@
             form.elements.body.value = restored.body;
             form.elements.reason.value = "";
             state.textContent = "Using defaults";
+            state.textContent += ` · v${restored.version}`;
             feedback.textContent = "Default template restored and audited.";
             feedback.dataset.state = "success";
           } catch (error) {
@@ -3440,6 +4680,7 @@
         !status.privateFiles.scanner ||
         !status.privateFiles.counts ||
         !status.privateFiles.counts.scans ||
+        typeof status.privateFiles.counts.scans.failed !== "number" ||
         !status.privateFiles.counts.cleanup ||
         !emailSummary ||
         !Array.isArray(emailSummary.failed)
@@ -3517,9 +4758,11 @@
           : "Uploads fail closed until malware scanning is available.",
       );
       setText("#background-file-scan-pending", fileScans.pending);
+      document.querySelector("[data-retry-failed-file-scans]").hidden =
+        !Number(fileScans.failed);
       setText(
         "#background-file-scan-note",
-        `${fileScans.infected} rejected · ${fileScans.retrying} retrying`,
+        `${fileScans.infected} rejected · ${fileScans.retrying} retrying · ${fileScans.failed} need review`,
       );
       setText("#background-file-cleanup-pending", fileCleanup.pending);
       setText(
@@ -3783,10 +5026,55 @@
       document.querySelector("#background-jobs-error").hidden = true;
     }
 
+    async function loadDashboardSales() {
+      if (currentAdminUser?.role !== "superadmin") return;
+      const errorNote = document.querySelector("#dashboard-sales-error");
+      try {
+        const [candidateRevenue, employerRevenue] = await Promise.all([
+          authRequest("/api/admin/candidate-premium/revenue"),
+          authRequest("/api/admin/revenue/employer-subscriptions"),
+        ]);
+        if (
+          !candidateRevenue?.totals ||
+          typeof candidateRevenue.totals.netPaidInr !== "string" ||
+          !Array.isArray(employerRevenue?.totalsByCurrency)
+        ) {
+          throw new Error("The sales APIs returned an unexpected response.");
+        }
+        const candidateNet = Number(candidateRevenue.totals.netPaidInr);
+        const employerTotals = employerRevenue.totalsByCurrency.map((row) => ({
+          currency: row.currency,
+          amount: Number(row.netAmount),
+        }));
+        if (
+          !Number.isFinite(candidateNet) ||
+          employerTotals.some((row) => !row.currency || !Number.isFinite(row.amount))
+        ) {
+          throw new Error("The sales APIs returned invalid totals.");
+        }
+        setText(
+          "#dashboard-candidate-sales",
+          `INR ${candidateNet.toLocaleString("en-IN")} net`,
+        );
+        setText(
+          "#dashboard-employer-sales",
+          employerTotals.length
+            ? employerTotals
+                .map((row) => `${row.currency} ${row.amount.toLocaleString("en-IN")} net`)
+                .join(" · ")
+            : "No captured subscription payments yet.",
+        );
+        errorNote.hidden = true;
+      } catch (error) {
+        errorNote.textContent = `Sales data could not be loaded: ${error.message}`;
+        errorNote.hidden = false;
+      }
+    }
+
     async function refreshOverviewData() {
       try {
         const [jobs, users, candidates, insights] = await Promise.all([
-          authRequest("/api/admin/jobs"),
+          authRequest("/api/admin/jobs?page=1&limit=25"),
           currentAdminUser?.role === "superadmin"
             ? authRequest("/api/admin/users?page=1&limit=100")
             : Promise.resolve(null),
@@ -3795,12 +5083,18 @@
             : Promise.resolve(null),
           authRequest("/api/admin/insights")
         ]);
-        if (!Array.isArray(jobs)) throw new Error("The jobs API returned an unexpected response.");
-        adminJobs = jobs;
-        updateJobMetrics(jobs);
-        renderJobsTable(jobs);
-        renderOverviewJobs(jobs);
+        if (!jobs || !Array.isArray(jobs.items) || typeof jobs.total !== "number") {
+          throw new Error("The jobs API returned an unexpected response.");
+        }
+        jobsPage = jobs.page;
+        jobsTotal = jobs.total;
+        adminJobs = jobs.items;
+        setText("#jobs-page-summary", `${jobs.total ? (jobs.page - 1) * jobs.limit + 1 : 0}–${Math.min(jobs.page * jobs.limit, jobs.total)} of ${jobs.total} jobs`);
+        document.querySelector("#jobs-prev").disabled = jobs.page <= 1;
+        document.querySelector("#jobs-next").disabled = jobs.page * jobs.limit >= jobs.total;
         renderInsights(insights);
+        renderJobsTable(adminJobs);
+        renderOverviewJobs(insights.topJobs);
         if (users) {
           if (!Array.isArray(users.items) || typeof users.total !== "number") throw new Error("The users API returned an unexpected response.");
           adminUsers = users.items;
@@ -3820,10 +5114,11 @@
           }
         } else {
           document.querySelector("#candidate-data-note").textContent =
-            "Candidate account details are restricted to superadmins. Aggregated application-stage counts remain visible.";
+            "Candidate account details are restricted to superadmins. Email verification confirms inbox control, not identity verification; identity documents are not collected.";
         }
         if (currentAdminUser?.role !== "staff") await loadAdminActivity();
         document.querySelector("#overview-load-error").hidden = true;
+        await loadDashboardSales();
       } catch (error) {
         const note = document.querySelector("#overview-load-error");
         note.textContent = `Dashboard data could not be loaded: ${error instanceof Error ? error.message : "Unexpected error."} `;
@@ -3892,6 +5187,7 @@
         if (!session) {
           adminAccessToken = null;
           currentAdminUser = null;
+          currentAdminPermissions = new Set();
           authError.textContent =
             "Your admin session expired. Sign in again. The request was not saved.";
           authGate.hidden = false;
@@ -3910,17 +5206,349 @@
       return payload;
     }
 
+    async function loadAdminCaptchaConfiguration() {
+      if (!adminCaptchaConfigurationPromise) {
+        adminCaptchaConfigurationPromise = authRequest("/api/auth/config")
+          .then((configuration) => {
+            if (
+              typeof configuration.captchaRequired !== "boolean" ||
+              (configuration.captchaSiteKey !== null &&
+                typeof configuration.captchaSiteKey !== "string")
+            ) {
+              throw new Error("The sign-in security configuration is invalid.");
+            }
+            adminCaptchaConfiguration = configuration;
+            return configuration;
+          })
+          .catch((error) => {
+            adminCaptchaConfigurationPromise = null;
+            throw error;
+          });
+      }
+      return adminCaptchaConfigurationPromise;
+    }
+
+    async function loadAdminRecaptchaScript() {
+      if (window.grecaptcha?.render) return;
+      if (!adminRecaptchaScriptPromise) {
+        adminRecaptchaScriptPromise = new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src =
+            "https://www.google.com/recaptcha/api.js?render=explicit";
+          script.async = true;
+          script.defer = true;
+          const timeout = setTimeout(() => {
+            adminRecaptchaScriptPromise = null;
+            reject(new Error("CAPTCHA could not be loaded."));
+          }, 15_000);
+          script.onload = () => {
+            clearTimeout(timeout);
+            resolve();
+          };
+          script.onerror = () => {
+            clearTimeout(timeout);
+            adminRecaptchaScriptPromise = null;
+            reject(new Error("CAPTCHA could not be loaded."));
+          };
+          document.head.appendChild(script);
+        });
+      }
+      await adminRecaptchaScriptPromise;
+      await new Promise((resolve) => window.grecaptcha.ready(resolve));
+    }
+
+    async function ensureAdminCaptcha(form) {
+      const configuration = await loadAdminCaptchaConfiguration();
+      const container = form.querySelector("#admin-recaptcha-container");
+      if (!configuration.captchaSiteKey) {
+        if (configuration.captchaRequired) {
+          throw new Error(
+            "CAPTCHA is not configured for this service. Please try again later.",
+          );
+        }
+        if (container) container.hidden = true;
+        return;
+      }
+      if (!container) {
+        throw new Error("The sign-in CAPTCHA could not be initialized.");
+      }
+      await loadAdminRecaptchaScript();
+      if (!container.dataset.widgetId) {
+        const widgetId = window.grecaptcha.render(container, {
+          sitekey: configuration.captchaSiteKey,
+          callback: () => (container.dataset.captchaComplete = "true"),
+          "expired-callback": () =>
+            delete container.dataset.captchaComplete,
+        });
+        container.dataset.widgetId = String(widgetId);
+      }
+    }
+
+    function adminCaptchaToken(form) {
+      const container = form.querySelector("#admin-recaptcha-container");
+      if (!container?.dataset.widgetId || !window.grecaptcha?.getResponse) {
+        return "";
+      }
+      return window.grecaptcha.getResponse(
+        Number(container.dataset.widgetId),
+      );
+    }
+
+    function resetAdminCaptcha(form) {
+      const container = form?.querySelector("#admin-recaptcha-container");
+      if (!container?.dataset.widgetId || !window.grecaptcha?.reset) return;
+      window.grecaptcha.reset(Number(container.dataset.widgetId));
+      delete container.dataset.captchaComplete;
+    }
+
+    function renderAdminLoginForm() {
+      pendingMfaSetupToken = null;
+      pendingMfaSession = null;
+      document.querySelector("#admin-auth-heading").textContent =
+        "Admin sign in";
+      document.querySelector("#admin-auth-description").textContent =
+        "Sign in with a staff, admin, or superadmin account. CAPTCHA is required when configured; superadmins must complete authenticator MFA.";
+      authError.textContent = "";
+      adminAuthContent.innerHTML = `
+        <form id="admin-login-form" novalidate>
+          <div class="form-row">
+            <label for="admin-login-email">Email address</label>
+            <input id="admin-login-email" name="email" type="email" autocomplete="username" maxlength="254" required>
+          </div>
+          <div class="form-row">
+            <label for="admin-login-password">Password</label>
+            <input id="admin-login-password" name="password" type="password" autocomplete="current-password" maxlength="72" required>
+          </div>
+          <div class="auth-captcha" id="admin-recaptcha-container"></div>
+          <button class="button button-primary auth-submit" id="admin-login-submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
+        </form>`;
+      const form = adminAuthContent.querySelector("#admin-login-form");
+      void ensureAdminCaptcha(form).catch((error) => {
+        authError.textContent = error.message;
+      });
+    }
+
+    function showAdminMfaCodeField(form) {
+      if (!form.elements.mfaCode) {
+        const label = document.createElement("label");
+        label.className = "form-row";
+        label.htmlFor = "admin-mfa-code";
+        label.textContent = "Authenticator code or recovery code";
+        const input = document.createElement("input");
+        input.id = "admin-mfa-code";
+        input.name = "mfaCode";
+        input.type = "text";
+        input.inputMode = "text";
+        input.autocomplete = "one-time-code";
+        input.maxLength = 32;
+        input.required = true;
+        label.append(input);
+        form.querySelector("#admin-recaptcha-container").before(label);
+      }
+      document.querySelector("#admin-auth-heading").textContent =
+        "Verify your sign-in";
+      document.querySelector("#admin-auth-description").textContent =
+        "Enter the current code from your authenticator app, or an unused recovery code.";
+      form.elements.mfaCode.focus();
+      form.querySelector('[type="submit"]').textContent = "Verify code";
+    }
+
+    async function showAdminMfaEnrollment(setupToken) {
+      pendingMfaSetupToken = setupToken;
+      const enrollment = await authRequest("/api/auth/mfa/setup/start", {
+        method: "POST",
+        body: JSON.stringify({ setupToken }),
+      });
+      if (
+        typeof enrollment.secret !== "string" ||
+        typeof enrollment.otpauthUri !== "string"
+      ) {
+        throw new Error("The authenticator setup response was invalid.");
+      }
+      document.querySelector("#admin-auth-heading").textContent =
+        "Secure your superadmin account";
+      document.querySelector("#admin-auth-description").textContent =
+        "Add this account to an authenticator app, then enter its current six-digit code.";
+      adminAuthContent.innerHTML = `
+        <p>Manual setup key: <code>${escapeContentHtml(enrollment.secret)}</code></p>
+        <p><a href="${escapeContentHtml(enrollment.otpauthUri)}" rel="noreferrer">Open authenticator setup</a></p>
+        <form id="admin-mfa-setup-form" novalidate>
+          <div class="form-row">
+            <label for="admin-mfa-setup-code">Authenticator code</label>
+            <input id="admin-mfa-setup-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required>
+          </div>
+          <button class="button button-primary auth-submit" type="submit">Enable MFA</button>
+          <button class="button button-light auth-submit" id="admin-mfa-setup-cancel" type="button">Cancel and return to sign in</button>
+        </form>`;
+      adminAuthContent
+        .querySelector("#admin-mfa-setup-cancel")
+        .addEventListener("click", renderAdminLoginForm);
+    }
+
+    function showAdminRecoveryCodes(recoveryCodes, session) {
+      document.querySelector("#admin-auth-heading").textContent =
+        "Save your recovery codes";
+      document.querySelector("#admin-auth-description").textContent =
+        "Each code works once if you lose access to your authenticator. Save these codes somewhere private; they will not be shown again.";
+      adminAuthContent.innerHTML = `
+        <ul class="auth-recovery-codes" id="admin-recovery-code-list"></ul>
+        <label class="form-row">
+          <span><input id="admin-recovery-codes-saved" type="checkbox"> I saved these recovery codes somewhere private.</span>
+        </label>
+        <button class="button button-primary auth-submit" id="admin-recovery-continue" type="button" disabled>Continue to admin workspace</button>`;
+      const list = adminAuthContent.querySelector("#admin-recovery-code-list");
+      for (const code of recoveryCodes) {
+        const item = document.createElement("li");
+        const value = document.createElement("code");
+        value.textContent = code;
+        item.append(value);
+        list.append(item);
+      }
+      const checkbox = adminAuthContent.querySelector(
+        "#admin-recovery-codes-saved",
+      );
+      const button = adminAuthContent.querySelector("#admin-recovery-continue");
+      checkbox.addEventListener("change", () => {
+        button.disabled = !checkbox.checked;
+      });
+      button.addEventListener("click", async () => {
+        if (!checkbox.checked) return;
+        button.disabled = true;
+        try {
+          pendingMfaSession = null;
+          await enterAdmin(session);
+        } catch (error) {
+          authError.textContent =
+            error instanceof Error ? error.message : "Admin sign-in failed.";
+          button.disabled = false;
+        }
+      });
+    }
+
+    async function submitAdminLogin(form) {
+      if (!form.reportValidity()) return;
+      const formData = new FormData(form);
+      const password = String(formData.get("password") || "");
+      if (new TextEncoder().encode(password).length > 72) {
+        authError.textContent =
+          "Password must be no longer than 72 UTF-8 bytes.";
+        return;
+      }
+
+      const button = form.querySelector('[type="submit"]');
+      button.disabled = true;
+      authError.textContent = "";
+      try {
+        await ensureAdminCaptcha(form);
+        const captchaToken = adminCaptchaToken(form);
+        if (
+          adminCaptchaConfiguration.captchaSiteKey &&
+          !captchaToken
+        ) {
+          throw new Error("Complete the CAPTCHA challenge.");
+        }
+        const result = await authRequest("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            email: String(formData.get("email") || "").trim(),
+            password,
+            captchaToken,
+            ...(formData.get("mfaCode")
+              ? { mfaCode: String(formData.get("mfaCode")).trim() }
+              : {}),
+          }),
+        });
+        if (result.verificationRequired) {
+          resetAdminCaptcha(form);
+          authError.textContent =
+            result.message || "Complete account verification before signing in.";
+          const link = document.createElement("a");
+          link.href = `/#sign-in?email=${encodeURIComponent(String(formData.get("email") || "").trim())}`;
+          link.textContent = " Continue account verification.";
+          authError.append(link);
+          return;
+        }
+        if (result.mfaRequired) {
+          showAdminMfaCodeField(form);
+          resetAdminCaptcha(form);
+          authError.textContent =
+            "Complete CAPTCHA again, then verify with your authenticator or an unused recovery code.";
+          return;
+        }
+        if (result.mfaSetupRequired && result.setupToken) {
+          resetAdminCaptcha(form);
+          await showAdminMfaEnrollment(result.setupToken);
+          return;
+        }
+        if (
+          typeof result.accessToken !== "string" ||
+          !result.user ||
+          typeof result.user.role !== "string"
+        ) {
+          throw new Error("The sign-in service returned an unexpected response.");
+        }
+        await enterAdmin(result);
+      } catch (error) {
+        authError.textContent =
+          error instanceof Error ? error.message : "Admin sign-in failed.";
+        resetAdminCaptcha(form);
+      } finally {
+        if (form.isConnected) button.disabled = false;
+      }
+    }
+
+    async function submitAdminMfaSetup(form) {
+      if (!form.reportValidity()) return;
+      const button = form.querySelector('[type="submit"]');
+      button.disabled = true;
+      authError.textContent = "";
+      try {
+        const result = await authRequest("/api/auth/mfa/setup/confirm", {
+          method: "POST",
+          body: JSON.stringify({
+            setupToken: pendingMfaSetupToken,
+            code: String(new FormData(form).get("code") || ""),
+          }),
+        });
+        if (
+          typeof result.accessToken !== "string" ||
+          result.user?.role !== "superadmin" ||
+          !Array.isArray(result.recoveryCodes) ||
+          !result.recoveryCodes.every((code) => typeof code === "string")
+        ) {
+          throw new Error("The MFA setup service returned an unexpected response.");
+        }
+        pendingMfaSetupToken = null;
+        showAdminRecoveryCodes(result.recoveryCodes, result);
+      } catch (error) {
+        authError.textContent =
+          error instanceof Error ? error.message : "MFA setup failed.";
+        button.disabled = false;
+      }
+    }
+
     async function enterAdmin(session) {
       if (!["staff", "admin", "superadmin"].includes(session.user?.role)) {
         authResolved = true;
         adminAccessToken = null;
-        authError.textContent = "This account does not have admin access. Sign in with a staff, admin, or superadmin account.";
-        authRequest("/api/auth/logout", { method: "POST" }).catch(() => {});
-        throw new Error("This account does not have admin access.");
+        authError.textContent =
+          "This account does not have admin access. Sign in with a staff, admin, or superadmin account.";
+        try {
+          await authRequest("/api/auth/logout", { method: "POST" });
+        } catch (error) {
+          authError.textContent += ` The session could not be cleared: ${
+            error instanceof Error ? error.message : "request failed"
+          }`;
+        }
+        throw new Error(authError.textContent);
       }
       authResolved = true;
       adminAccessToken = session.accessToken;
       currentAdminUser = session.user;
+      currentAdminPermissions =
+        session.user.role === "superadmin"
+          ? new Set(["jobs", "employers", "reports", "support", "content", "analytics", "operations", "notifications", "billing"])
+          : new Set();
       authError.textContent = "";
       const initials = session.user.displayName
         .split(/\s+/)
@@ -3941,6 +5569,20 @@
       document.querySelectorAll(".admin-only").forEach((item) => {
         item.hidden = session.user.role === "staff";
       });
+      if (session.user.role !== "superadmin") {
+        try {
+          const permissionResult = await authRequest("/api/admin/permissions/mine");
+          if (permissionResult.role !== session.user.role || !Array.isArray(permissionResult.permissions)) {
+            throw new Error("The permission API returned an unexpected response.");
+          }
+          currentAdminPermissions = new Set(permissionResult.permissions);
+        } catch (error) {
+          showToast(`Admin permissions could not be loaded: ${error.message}`, "error");
+        }
+      }
+      document.querySelectorAll("[data-admin-permission]").forEach((item) => {
+        item.hidden = !currentAdminPermissions.has(item.dataset.adminPermission);
+      });
       authGate.hidden = true;
       adminApp.classList.add("authenticated");
       if (session.user.mustChangePassword) {
@@ -3953,9 +5595,14 @@
       await refreshOverviewData().catch((error) => showToast(`Dashboard data could not be refreshed: ${error.message}`));
     }
 
-    document.querySelector("#admin-login-form").addEventListener("submit", (event) => {
-      event.preventDefault();
-      window.location.assign("/#sign-in");
+    adminAuthCard.addEventListener("submit", (event) => {
+      if (event.target.id === "admin-login-form") {
+        event.preventDefault();
+        void submitAdminLogin(event.target);
+      } else if (event.target.id === "admin-mfa-setup-form") {
+        event.preventDefault();
+        void submitAdminMfaSetup(event.target);
+      }
     });
 
     document.querySelector("#force-password-form").addEventListener("submit", async (event) => {
@@ -3981,10 +5628,11 @@
         });
         adminAccessToken = null;
         currentAdminUser = null;
+        currentAdminPermissions = new Set();
         adminApp.classList.remove("authenticated");
         document.querySelector("#force-password-modal").classList.remove("open");
         authGate.hidden = false;
-        document.querySelector("#admin-login-form").reset();
+        renderAdminLoginForm();
         form.reset();
         authError.textContent = "Password changed. Sign in again with your new password.";
       } catch (error) {
@@ -4058,9 +5706,10 @@
       }
       adminAccessToken = null;
       currentAdminUser = null;
+      currentAdminPermissions = new Set();
       adminApp.classList.remove("authenticated");
       authGate.hidden = false;
-      document.querySelector("#admin-login-form").reset();
+      renderAdminLoginForm();
     });
 
     authRequest("/api/auth/refresh", { method: "POST" })
@@ -4071,6 +5720,10 @@
         if (!authResolved) {
           authGate.hidden = false;
           adminApp.classList.remove("authenticated");
+          const form = adminAuthContent.querySelector("#admin-login-form");
+          void ensureAdminCaptcha(form).catch((error) => {
+            if (!authResolved) authError.textContent = error.message;
+          });
         }
       });
 
@@ -4116,9 +5769,14 @@
         showToast("Background job status is available to admins only.");
         name = "overview";
       }
+      const permissionLink = document.querySelector(`[data-view="${name}"][data-admin-permission]`);
+      if (permissionLink && permissionLink.hidden) {
+        showToast("Your admin role does not have permission to access this area.", "error");
+        name = "overview";
+      }
       const view = document.querySelector(`#view-${name}`)
         ?? document.querySelector("#view-overview");
-      if ((name === "users" || name === "audit" || name === "privacy" || name === "candidate-premium" || name === "razorpay-config" || name === "twilio-config" || name === "platform-configuration" || name === "notification-templates") && currentAdminUser?.role !== "superadmin") {
+      if ((name === "users" || name === "audit" || name === "privacy" || name === "razorpay-config" || name === "twilio-config" || name === "platform-configuration" || name === "notification-templates") && currentAdminUser?.role !== "superadmin") {
         showToast("This page is available to superadmins only.");
         return;
       }
@@ -4136,8 +5794,12 @@
       if (view.id === "view-reports" && adminAccessToken) {
         loadAdminReports(1).catch((error) => showToast(`Unable to load reports: ${error.message}`));
       }
+      if (view.id === "view-support" && adminAccessToken) {
+        loadAdminSupportCases(1).catch((error) => showToast(`Unable to load support cases: ${error.message}`));
+      }
       if (view.id === "view-content" && adminAccessToken) {
         loadAdminContent().catch((error) => showToast(`Unable to load website content: ${error.message}`));
+        loadContentSeoSettings().catch((error) => showToast(`Unable to load SEO settings: ${error.message}`));
       }
       if (view.id === "view-privacy" && adminAccessToken) {
         loadPrivacyRequests(1).catch((error) => showToast(`Unable to load privacy requests: ${error.message}`));
@@ -4159,6 +5821,7 @@
       }
       if (view.id === "view-users" && adminAccessToken) {
         loadAdminUsers().catch((error) => showToast(`Unable to load user accounts: ${error.message}`));
+        loadAdminPermissions().catch((error) => showToast(`Unable to load role permissions: ${error.message}`, "error"));
       }
       if (view.id === "view-audit" && adminAccessToken) {
         loadAuditLogs().catch((error) => showToast(`Unable to load audit history: ${error.message}`));
@@ -4232,6 +5895,73 @@
     document.querySelector("[data-refresh-companies]").addEventListener("click", () => {
       loadAdminCompanies().catch((error) => showToast(`Unable to load companies: ${error.message}`));
     });
+    document.querySelector("[data-refresh-dashboard-sales]").addEventListener("click", loadDashboardSales);
+    const featuredFundingSelect = document.querySelector("#featured-placement-form [name='fundingType']");
+    featuredFundingSelect.addEventListener("change", () => {
+      const paid = featuredFundingSelect.value === "paid_reference";
+      const paidField = document.querySelector("[data-funding-detail='paid']");
+      const complimentaryField = document.querySelector("[data-funding-detail='complimentary']");
+      const paymentReference = document.querySelector("#featured-placement-form [name='paymentReference']");
+      const complimentaryReason = document.querySelector("#featured-placement-form [name='complimentaryReason']");
+      paidField.hidden = !paid;
+      paymentReference.disabled = !paid;
+      paymentReference.required = paid;
+      complimentaryField.hidden = paid;
+      complimentaryReason.disabled = paid;
+      complimentaryReason.required = !paid;
+      if (paid) complimentaryReason.value = "";
+      else paymentReference.value = "";
+    });
+    featuredFundingSelect.dispatchEvent(new Event("change"));
+    document.querySelector("[data-refresh-support]").addEventListener("click", () => {
+      loadAdminSupportCases(supportCasesPage).catch((error) => showToast(`Unable to refresh support cases: ${error.message}`));
+    });
+    document.querySelector("#support-status-filter").addEventListener("change", () => {
+      currentSupportCaseId = null;
+      document.querySelector("#support-case-detail").textContent = "Select a support case to review its conversation.";
+      loadAdminSupportCases(1).catch((error) => showToast(`Unable to filter support cases: ${error.message}`));
+    });
+    document.querySelector("#support-prev").addEventListener("click", () => {
+      if (supportCasesPage > 1) loadAdminSupportCases(supportCasesPage - 1).catch((error) => showToast(error.message));
+    });
+    document.querySelector("#support-next").addEventListener("click", () => {
+      if (supportCasesPage * 25 < supportCasesTotal) loadAdminSupportCases(supportCasesPage + 1).catch((error) => showToast(error.message));
+    });
+    document.querySelector("#support-cases-body").addEventListener("click", (event) => {
+      const row = event.target.closest("[data-support-case-id]");
+      if (row) openAdminSupportCase(Number(row.dataset.supportCaseId));
+    });
+    document.querySelector("#support-cases-body").addEventListener("keydown", (event) => {
+      const row = event.target.closest("[data-support-case-id]");
+      if (row && ["Enter", " "].includes(event.key)) {
+        event.preventDefault();
+        openAdminSupportCase(Number(row.dataset.supportCaseId));
+      }
+    });
+    document.querySelector("#company-search").addEventListener("input", () => {
+      if (companiesSearchTimeout) window.clearTimeout(companiesSearchTimeout);
+      companiesSearchTimeout = window.setTimeout(() => {
+        loadAdminCompanies(1).catch((error) => showToast(`Unable to search companies: ${error.message}`));
+      }, 250);
+    });
+    document.querySelector("#companies-prev").addEventListener("click", () => {
+      if (companiesPage > 1) loadAdminCompanies(companiesPage - 1).catch((error) => showToast(error.message));
+    });
+    document.querySelector("#companies-next").addEventListener("click", () => {
+      loadAdminCompanies(companiesPage + 1).catch((error) => showToast(error.message));
+    });
+    document.querySelector("#company-verification-prev").addEventListener("click", () => {
+      if (companyVerificationPage > 1) {
+        companyVerificationPage -= 1;
+        loadAdminCompanies().catch((error) => showToast(error.message));
+      }
+    });
+    document.querySelector("#company-verification-next").addEventListener("click", () => {
+      if (companyVerificationPage * 25 < companyVerificationTotal) {
+        companyVerificationPage += 1;
+        loadAdminCompanies().catch((error) => showToast(error.message));
+      }
+    });
     document.querySelector("#featured-placement-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -4252,9 +5982,11 @@
           body: JSON.stringify({
             jobId: Number(data.get("jobId")),
             placementType: data.get("placementType"),
+            fundingType: data.get("fundingType"),
             startsAt: startsAt.toISOString(),
             endsAt: endsAt.toISOString(),
             paymentReference: String(data.get("paymentReference") || "").trim() || null,
+            complimentaryReason: String(data.get("complimentaryReason") || "").trim() || null,
           }),
         });
         form.reset();
@@ -4271,7 +6003,13 @@
     document.querySelector("[data-refresh-candidate-premium]").addEventListener("click", () => {
       loadAdminCandidatePremium().catch((error) => showToast(`Unable to load candidate services: ${error.message}`, "error"));
     });
-    document.querySelector("[data-export-payment-reconciliation]").addEventListener("click", () => {
+    document.querySelector("[data-export-payment-reconciliation]").addEventListener("click", async () => {
+      try {
+        await auditAdminExport("payment_reconciliation", adminPaymentReconciliationItems.length);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Unable to authorize this export.", "error");
+        return;
+      }
       downloadCsv(
         "esllp-payment-reconciliation.csv",
         ["Paid at", "Source", "Gateway payment ID", "Order / subscription ID", "Invoice ID", "Amount", "Currency", "Status"],
@@ -4286,6 +6024,93 @@
           item.status,
         ]),
       );
+    });
+    document.querySelector("#payment-live-reconciliation-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      if (!form.reportValidity()) return;
+      const data = new FormData(form);
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      await reconcileLivePayment(
+        String(data.get("paymentSource")),
+        String(data.get("reference") || "").trim(),
+        document.querySelector("#payment-live-reconciliation-feedback"),
+      );
+      submit.disabled = false;
+    });
+    document.querySelector("#payment-coupon-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      if (!form.reportValidity()) return;
+      const data = new FormData(form);
+      const feedback = document.querySelector("#payment-coupon-feedback");
+      const submit = form.querySelector('[type="submit"]');
+      const value = Number(data.get("discountValue"));
+      const discountType = String(data.get("discountType"));
+      if (!Number.isFinite(value) || value <= 0 || (discountType === "percentage" && value > 100)) {
+        feedback.textContent = "Enter a discount above 0 and no greater than 100 percent.";
+        feedback.dataset.state = "error";
+        return;
+      }
+      submit.disabled = true;
+      feedback.textContent = "";
+      try {
+        await authRequest("/api/admin/commercial/coupons", {
+          method: "POST",
+          body: JSON.stringify({
+            code: String(data.get("code") || "").trim(),
+            discountType,
+            discountValuePaise: Math.round(value * 100),
+            maxRedemptions: data.get("maxRedemptions") ? Number(data.get("maxRedemptions")) : null,
+          }),
+        });
+        form.reset();
+        await loadAdminCandidatePremium();
+        feedback.textContent = "Coupon created.";
+        feedback.dataset.state = "success";
+      } catch (error) {
+        feedback.textContent = error instanceof Error ? error.message : "Unable to create coupon.";
+        feedback.dataset.state = "error";
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    document.querySelector("#payment-refund-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      if (!form.reportValidity()) return;
+      const data = new FormData(form);
+      const feedback = document.querySelector("#payment-refund-feedback");
+      const submit = form.querySelector('[type="submit"]');
+      const amountInr = Number(data.get("amountInr"));
+      if (!Number.isFinite(amountInr) || amountInr <= 0 || amountInr > 1_000_000) {
+        feedback.textContent = "Enter a valid refund amount.";
+        feedback.dataset.state = "error";
+        return;
+      }
+      submit.disabled = true;
+      feedback.textContent = "";
+      try {
+        await authRequest("/api/admin/commercial/refunds", {
+          method: "POST",
+          body: JSON.stringify({
+            paymentSource: String(data.get("paymentSource")),
+            paymentReference: String(data.get("paymentReference") || "").trim(),
+            amountPaise: Math.round(amountInr * 100),
+            reason: String(data.get("reason") || "").trim(),
+          }),
+        });
+        form.reset();
+        await loadAdminCandidatePremium();
+        feedback.textContent = "Refund request created. A different administrator must review it.";
+        feedback.dataset.state = "success";
+      } catch (error) {
+        feedback.textContent = error instanceof Error ? error.message : "Unable to create refund request.";
+        feedback.dataset.state = "error";
+      } finally {
+        submit.disabled = false;
+      }
     });
     document.querySelector("#candidate-premium-product-form").addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -4775,12 +6600,28 @@
     });
     document.querySelector("[data-refresh-content]").addEventListener("click", () => {
       loadAdminContent().catch((error) => showToast(`Unable to load website content: ${error.message}`));
+      loadContentSeoSettings().catch((error) => showToast(`Unable to load SEO settings: ${error.message}`));
+    });
+    const reloadFilteredContent = () => {
+      contentPage = 1;
+      loadAdminContent(1).catch((error) => showToast(`Unable to filter content: ${error.message}`));
+    };
+    document.querySelector("#content-search").addEventListener("input", () => {
+      window.clearTimeout(contentFilterTimeout);
+      contentFilterTimeout = window.setTimeout(reloadFilteredContent, 250);
+    });
+    document.querySelector("#content-type-filter").addEventListener("change", reloadFilteredContent);
+    document.querySelector("#content-status-filter").addEventListener("change", reloadFilteredContent);
+    document.querySelectorAll("[data-content-page]").forEach((button) => {
+      button.addEventListener("click", () => {
+        loadAdminContent(contentPage + Number(button.dataset.contentPage))
+          .catch((error) => showToast(`Unable to change content page: ${error.message}`));
+      });
     });
     document.querySelector("[data-content-reset]").addEventListener("click", resetContentForm);
-    document.querySelector("#content-entry-form").elements.isPublished.addEventListener("change", (event) => {
-      const publishAt = document.querySelector("#content-entry-form").elements.publishAt;
-      publishAt.disabled = !event.currentTarget.checked;
-      if (publishAt.disabled) publishAt.value = "";
+    document.querySelector("[data-content-preview]").addEventListener("click", previewContentEntry);
+    document.querySelector("#content-type").addEventListener("change", (event) => {
+      document.querySelector("#content-banner-fields").hidden = event.currentTarget.value !== "banner";
     });
     document.querySelector("#content-entry-form").addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -4794,12 +6635,19 @@
         title: String(data.get("title")).trim(),
         summary: String(data.get("summary") || "").trim() || null,
         body: String(data.get("body")).trim(),
+        category: String(data.get("category") || "").trim() || null,
+        authorName: String(data.get("authorName") || "").trim() || null,
+        tags: String(data.get("tags") || "")
+          .split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean),
         seoTitle: String(data.get("seoTitle") || "").trim() || null,
         seoDescription: String(data.get("seoDescription") || "").trim() || null,
-        isPublished: data.get("isPublished") === "on",
-        publishAt: data.get("isPublished") === "on" && data.get("publishAt")
-          ? new Date(String(data.get("publishAt"))).toISOString()
-          : null,
+        bannerPlacement: String(data.get("bannerPlacement") || "").trim() || null,
+        imageUrl: String(data.get("imageUrl") || "").trim() || null,
+        imageAlt: String(data.get("imageAlt") || "").trim() || null,
+        ctaLabel: String(data.get("ctaLabel") || "").trim() || null,
+        ctaUrl: String(data.get("ctaUrl") || "").trim() || null,
       };
       const submit = form.querySelector('[type="submit"]');
       const feedback = document.querySelector("#content-entry-feedback");
@@ -4828,6 +6676,57 @@
         submit.disabled = false;
       }
     });
+    document.querySelector("#content-seo-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      if (!form.reportValidity()) return;
+      const feedback = document.querySelector("#content-seo-feedback");
+      try {
+        const values = Object.fromEntries(
+          ["siteTitle", "siteDescription", "defaultSeoTitle", "defaultSeoDescription"]
+            .map((name) => [name, String(form.elements[name].value).trim()]),
+        );
+        await authRequest("/api/admin/content/seo-settings", {
+          method: "PUT",
+          body: JSON.stringify(values),
+        });
+        feedback.textContent = "Global SEO defaults saved and audited.";
+        feedback.dataset.state = "success";
+      } catch (error) {
+        feedback.textContent = error instanceof Error ? error.message : "Unable to save SEO defaults.";
+        feedback.dataset.state = "error";
+      }
+    });
+    document.querySelector("[data-submit-review]").addEventListener("click", async () => {
+      const id = Number(document.querySelector("#content-entry-form").elements.id.value);
+      if (!id) return;
+      try {
+        await authRequest(`/api/admin/content/${id}/submit-for-review`, { method: "POST" });
+        await loadAdminContent();
+        document.querySelector("[data-submit-review]").hidden = true;
+        showToast("Content submitted for independent review.", "success");
+      } catch (error) {
+        showToast(`Unable to request content review: ${error.message}`, "error");
+      }
+    });
+    document.querySelector("[data-publish-approved]").addEventListener("click", async () => {
+      const form = document.querySelector("#content-entry-form");
+      const id = Number(form.elements.id.value);
+      if (!id || !window.confirm("Publish this approved content now or at its scheduled time?")) return;
+      try {
+        const publishAt = form.elements.publishAt.value
+          ? new Date(form.elements.publishAt.value).toISOString()
+          : null;
+        await authRequest(`/api/admin/content/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ isPublished: true, publishAt }),
+        });
+        await loadAdminContent();
+        showToast("Approved content published or scheduled.", "success");
+      } catch (error) {
+        showToast(`Unable to publish content: ${error.message}`, "error");
+      }
+    });
     document.querySelector("#content-table-body").addEventListener("click", async (event) => {
       const historyButton = event.target.closest("[data-content-history]");
       if (historyButton) {
@@ -4845,20 +6744,37 @@
         return;
       }
       const publishButton = event.target.closest("[data-content-publish]");
-      if (!publishButton) return;
-      const entry = contentEntries.find((item) => item.id === Number(publishButton.dataset.contentPublish));
-      if (!entry) return;
-      publishButton.disabled = true;
+      const unpublishButton = event.target.closest("[data-content-unpublish]");
+      const submitButton = event.target.closest("[data-content-submit]");
+      const approveButton = event.target.closest("[data-content-approve]");
+      const rejectButton = event.target.closest("[data-content-reject]");
+      const actionButton = publishButton || unpublishButton || submitButton || approveButton || rejectButton;
+      if (!actionButton) return;
+      const entryId = Number(actionButton.dataset.contentPublish || actionButton.dataset.contentUnpublish ||
+        actionButton.dataset.contentSubmit || actionButton.dataset.contentApprove || actionButton.dataset.contentReject);
+      actionButton.disabled = true;
       try {
-        await authRequest(`/api/admin/content/${entry.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ isPublished: !entry.isPublished }),
-        });
+        if (submitButton) {
+          await authRequest(`/api/admin/content/${entryId}/submit-for-review`, { method: "POST" });
+        } else if (approveButton || rejectButton) {
+          const reason = window.prompt(approveButton ? "Reason for approval (minimum 3 characters):" : "Changes required (minimum 3 characters):");
+          if (!reason || reason.trim().length < 3) return;
+          await authRequest(`/api/admin/content/${entryId}/review`, {
+            method: "POST",
+            body: JSON.stringify({ approved: Boolean(approveButton), reason: reason.trim() }),
+          });
+        } else {
+          if (publishButton && !window.confirm("Publish independently approved content?")) return;
+          await authRequest(`/api/admin/content/${entryId}`, {
+            method: "PATCH",
+            body: JSON.stringify({ isPublished: Boolean(publishButton), publishAt: null }),
+          });
+        }
         await loadAdminContent();
       } catch (error) {
-        showToast(`Unable to update content publication: ${error.message}`, "error");
+        showToast(`Unable to update content workflow: ${error.message}`, "error");
       } finally {
-        publishButton.disabled = false;
+        actionButton.disabled = false;
       }
     });
     document.querySelector("#content-revisions-panel").addEventListener("click", async (event) => {
@@ -4913,6 +6829,32 @@
         document.querySelector("#background-jobs-error").hidden = false;
       });
     });
+    document
+      .querySelector("[data-retry-failed-file-scans]")
+      .addEventListener("click", async (event) => {
+        const reason = window.prompt("Why are you retrying failed file scans?");
+        if (!reason?.trim()) return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          const result = await authRequest(
+            "/api/admin/background-jobs/private-files/scans/retry",
+            {
+              method: "POST",
+              body: JSON.stringify({ reason: reason.trim() }),
+            },
+          );
+          await loadBackgroundJobs();
+          showToast(
+            `${result.queued} failed file scan(s) queued for retry.`,
+            "success",
+          );
+        } catch (error) {
+          showToast(`Unable to retry failed file scans: ${error.message}`, "error");
+        } finally {
+          button.disabled = false;
+        }
+      });
     document.querySelector("[data-reconcile-subscriptions]").addEventListener("click", async (event) => {
       const reason = window.prompt("Reason for running subscription reconciliation:");
       if (!reason?.trim()) return;
@@ -5051,11 +6993,17 @@
         filterUsers(value);
         return;
       }
+      if (document.querySelector("#view-companies").classList.contains("active")) {
+        if (companiesSearchTimeout) window.clearTimeout(companiesSearchTimeout);
+        companiesSearchTimeout = window.setTimeout(() => {
+          loadAdminCompanies(1).catch((error) =>
+            showToast(`Unable to search companies: ${error.message}`),
+          );
+        }, 250);
+        return;
+      }
       if (document.querySelector("#view-candidates").classList.contains("active")) {
-        const candidateQuery = `${document.querySelector("#candidate-search").value} ${query}`.trim().toLowerCase();
-        document.querySelectorAll("#candidate-accounts-body tr").forEach((row) => {
-          row.hidden = candidateQuery.length > 0 && !row.innerText.toLowerCase().includes(candidateQuery);
-        });
+        filterCandidateAccounts();
         return;
       }
       document.querySelectorAll(".view.active .filterable tr").forEach((row) => {
@@ -5074,18 +7022,38 @@
       });
     }));
     document.querySelector("#jobs-status-filter").addEventListener("change", applyJobFilters);
-    document.querySelector("#jobs-company-filter").addEventListener("change", applyJobFilters);
+    document.querySelector("#jobs-company-filter").addEventListener("input", applyJobFilters);
     document.querySelector("#user-search").addEventListener("input", filterUsers);
     document.querySelector("#user-role-filter").addEventListener("change", filterUsers);
     document.querySelector("#user-status-filter").addEventListener("change", filterUsers);
-    document.querySelector("#candidate-search").addEventListener("input", (event) => {
-      const query = event.target.value.trim().toLowerCase();
-      document.querySelectorAll("#candidate-accounts-body tr").forEach((row) => {
-        row.hidden = query.length > 0 && !row.innerText.toLowerCase().includes(query);
-      });
+    document.querySelector("#candidate-search").addEventListener("input", filterCandidateAccounts);
+    document.querySelector("[data-save-admin-permissions]").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      const feedback = document.querySelector("#admin-role-permissions-feedback");
+      button.disabled = true;
+      feedback.textContent = "";
+      try {
+        for (const role of ["staff", "admin"]) {
+          const permissions = [...document.querySelectorAll(`[data-admin-role="${role}"]:checked`)]
+            .map((checkbox) => checkbox.dataset.adminPermission);
+          await authRequest(`/api/admin/permissions/roles/${role}`, {
+            method: "PATCH",
+            body: JSON.stringify({ permissions }),
+          });
+        }
+        await loadAdminPermissions();
+        feedback.textContent = "Admin role permissions saved and audited.";
+        feedback.dataset.state = "success";
+      } catch (error) {
+        feedback.textContent = `${error instanceof Error ? error.message : "Unable to save admin role permissions."} If saving started, reload the matrix to confirm each role’s current access.`;
+        feedback.dataset.state = "error";
+      } finally {
+        button.disabled = false;
+      }
     });
     document.querySelector("[data-refresh-users]").addEventListener("click", () => {
       loadAdminUsers(usersPage).catch((error) => showToast(`Unable to load user accounts: ${error.message}`));
+      loadAdminPermissions().catch((error) => showToast(`Unable to load role permissions: ${error.message}`, "error"));
     });
     document.querySelector("[data-refresh-audit]").addEventListener("click", () => {
       loadAuditLogs(auditPage).catch((error) => showToast(`Unable to load audit history: ${error.message}`));
@@ -5103,6 +7071,12 @@
     });
     document.querySelector("#users-next").addEventListener("click", () => {
       if (usersPage * 25 < usersTotal) loadAdminUsers(usersPage + 1).catch((error) => showToast(error.message));
+    });
+    document.querySelector("#jobs-prev").addEventListener("click", () => {
+      if (jobsPage > 1) loadAdminJobs(jobsPage - 1).catch((error) => showToast(error.message));
+    });
+    document.querySelector("#jobs-next").addEventListener("click", () => {
+      if (jobsPage * 25 < jobsTotal) loadAdminJobs(jobsPage + 1).catch((error) => showToast(error.message));
     });
     document.querySelector("#candidate-prev").addEventListener("click", () => {
       if (candidateUsersPage > 1) loadCandidateAccounts(candidateUsersPage - 1).catch((error) => showToast(error.message));
@@ -5257,9 +7231,10 @@
         form.reset();
         adminAccessToken = null;
         currentAdminUser = null;
+        currentAdminPermissions = new Set();
         adminApp.classList.remove("authenticated");
         authGate.hidden = false;
-        document.querySelector("#admin-login-form").reset();
+        renderAdminLoginForm();
         authError.textContent = "Password changed. Sign in again with your new password.";
       } catch (error) {
         showToast(error instanceof Error ? error.message : "Unable to change the password.");
@@ -5267,6 +7242,13 @@
         submit.disabled = false;
       }
     });
+    async function auditAdminExport(exportType, rowCount) {
+      await authRequest("/api/admin/exports", {
+        method: "POST",
+        body: JSON.stringify({ exportType, rowCount }),
+      });
+    }
+
     function downloadCsv(filename, headers, data) {
       const rows = [headers, ...data];
       const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? "").replaceAll('"', '""')}"`).join(",")).join("\r\n");
@@ -5280,8 +7262,9 @@
 
     async function exportJobs() {
       try {
-        const jobs = await authRequest("/api/admin/jobs");
+        const jobs = await fetchAllAdminJobs();
         if (!Array.isArray(jobs)) throw new Error("The jobs API returned an unexpected response.");
+        await auditAdminExport("jobs", jobs.length);
         downloadCsv(
           "esllp-jobs.csv",
           ["Job title", "Company", "Location", "Salary", "Openings", "Application deadline", "Applications", "Status", "Posted"],

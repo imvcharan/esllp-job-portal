@@ -4,12 +4,17 @@ export interface ApplicationQuestion {
   id: string;
   question: string;
   required: boolean;
+  type?: "text" | "yes_no" | "single_choice";
+  options?: string[];
+  eligibilityCheck?: boolean;
+  ineligibleAnswer?: string;
 }
 
 export interface ApplicationAnswer {
   id: string;
   question: string;
   answer: string;
+  eligibilityReview?: boolean;
 }
 
 export function collectApplicationAnswers(
@@ -19,11 +24,24 @@ export function collectApplicationAnswers(
   const configuredQuestions = questions ?? [];
   const questionIds = new Set<string>();
   for (const question of configuredQuestions) {
+    const type = question.type ?? "text";
+    const options = type === "yes_no" ? ["yes", "no"] : question.options ?? [];
     if (
       !question.id ||
       !question.question ||
       typeof question.required !== "boolean" ||
-      questionIds.has(question.id)
+      questionIds.has(question.id) ||
+      !["text", "yes_no", "single_choice"].includes(type) ||
+      (type === "single_choice" &&
+        (options.length < 2 ||
+          options.length > 10 ||
+          options.some((option) => !option.trim()) ||
+          new Set(options.map((option) => option.trim().toLowerCase())).size !==
+            options.length)) ||
+      (question.eligibilityCheck === true &&
+        (!["yes_no", "single_choice"].includes(type) ||
+          !question.ineligibleAnswer ||
+          !options.includes(question.ineligibleAnswer)))
     )
       throw new Error("Stored job application questions are invalid.");
     questionIds.add(question.id);
@@ -41,12 +59,36 @@ export function collectApplicationAnswers(
   }
 
   const collected = configuredQuestions.flatMap((question) => {
+    const type = question.type ?? "text";
     const answer = answers?.[question.id]?.trim() ?? "";
     if (question.required && !answer)
       throw new BadRequestException(
         `Answer the required question: ${question.question}`,
       );
-    return answer ? [{ ...question, answer }] : [];
+    if (
+      answer &&
+      type !== "text" &&
+      !(type === "yes_no" ? ["yes", "no"] : question.options ?? []).includes(
+        answer,
+      )
+    ) {
+      throw new BadRequestException(
+        `Choose one of the listed answers for: ${question.question}`,
+      );
+    }
+    return answer
+      ? [
+          {
+            ...question,
+            type,
+            answer,
+            ...(question.eligibilityCheck &&
+            answer === question.ineligibleAnswer
+              ? { eligibilityReview: true }
+              : {}),
+          },
+        ]
+      : [];
   });
   return collected;
 }

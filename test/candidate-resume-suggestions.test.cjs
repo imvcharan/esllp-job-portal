@@ -25,6 +25,7 @@ Aug 2017 - May 2021`);
       {
         title: "Senior Engineer",
         company: "Example Co",
+        sourceText: "Senior Engineer | Example Co | Jan 2021 – Present",
         period: "Jan 2021 – Present",
         startDate: "2021-01",
         endDate: "",
@@ -35,12 +36,30 @@ Aug 2017 - May 2021`);
       {
         qualification: "B.Tech in Computer Science",
         institution: "Demo University",
+        sourceText: "B.Tech in Computer Science, Demo University | Aug 2017 - May 2021",
         period: "Aug 2017 - May 2021",
         startDate: "2017-08",
         endDate: "2021-05",
       },
     ],
+    reviewNotes: [
+      "These are text-pattern suggestions, not verified facts. Check every field before adding it to your profile.",
+    ],
   });
+});
+
+test("resume parser explains when section patterns are not recognized", () => {
+  const suggestions = extractResumeSuggestions(
+    "I have worked in software for many years.",
+  );
+  assert.deepEqual(suggestions.skills, []);
+  assert.deepEqual(suggestions.experience, []);
+  assert.deepEqual(suggestions.education, []);
+  assert.ok(
+    suggestions.reviewNotes.some((note) =>
+      note.includes("headings were not detected"),
+    ),
+  );
 });
 
 test("candidate profile response avoids returning parsed text for every resume version", async () => {

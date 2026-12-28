@@ -28,7 +28,10 @@ import { UpdateUserRoleDto } from "./dto/update-user-role.dto";
 import { UpdateUserStatusDto } from "./dto/update-user-status.dto";
 import { UpdateEmployerApprovalDto } from "./dto/update-employer-approval.dto";
 import { CreateManagedUserDto } from "./dto/create-managed-user.dto";
-import { AdminUsersService } from "./admin-users.service";
+import {
+  AdminUserStatusFilter,
+  AdminUsersService,
+} from "./admin-users.service";
 
 @Controller("admin/users")
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -42,8 +45,14 @@ export class AdminUsersController {
     @Query("limit", new DefaultValuePipe(25), ParseIntPipe) limit = 25,
     @Query("role", new ParseEnumPipe(UserRole, { optional: true }))
     role?: UserRole,
+    @Query("q") query?: string,
+    @Query(
+      "status",
+      new ParseEnumPipe(AdminUserStatusFilter, { optional: true }),
+    )
+    status?: AdminUserStatusFilter,
   ) {
-    return this.adminUsersService.list(page, limit, role);
+    return this.adminUsersService.list(page, limit, role, query, status);
   }
 
   @Post()

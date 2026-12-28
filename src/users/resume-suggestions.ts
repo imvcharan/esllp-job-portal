@@ -1,6 +1,7 @@
 export interface ResumeExperienceSuggestion {
   title: string;
   company: string;
+  sourceText: string;
   period: string;
   startDate: string;
   endDate: string;
@@ -10,6 +11,7 @@ export interface ResumeExperienceSuggestion {
 export interface ResumeEducationSuggestion {
   qualification: string;
   institution: string;
+  sourceText: string;
   period: string;
   startDate: string;
   endDate: string;
@@ -19,9 +21,10 @@ export interface ResumeSuggestions {
   skills: string[];
   experience: ResumeExperienceSuggestion[];
   education: ResumeEducationSuggestion[];
+  reviewNotes: string[];
 }
 
-type ResumeSection = keyof ResumeSuggestions;
+type ResumeSection = "skills" | "experience" | "education";
 
 const sectionHeadings: Array<[ResumeSection, RegExp]> = [
   ["skills", /^(?:technical\s+)?skills(?:\s*(?:&|and)\s*competencies)?$/i],
@@ -154,20 +157,30 @@ function splitTitleAndOrganization(value: string) {
 function datedLines(lines: string[]) {
   const entries: Array<{
     header: string;
+    sourceText: string;
     date: NonNullable<ReturnType<typeof findDateRange>>;
   }> = [];
   for (let index = 0; index < lines.length; index += 1) {
     const date = findDateRange(lines[index]);
     if (date) {
       const header = date.header || lines[index - 1] || "";
-      if (header) entries.push({ header, date });
+      if (header)
+        entries.push({
+          header,
+          sourceText: [date.header || header, date.period].filter(Boolean).join(" | "),
+          date,
+        });
       continue;
     }
     const followingDate = lines[index + 1]
       ? findDateRange(lines[index + 1])
       : null;
     if (followingDate) {
-      entries.push({ header: lines[index], date: followingDate });
+      entries.push({
+        header: lines[index],
+        sourceText: [lines[index], lines[index + 1]].join(" | "),
+        date: followingDate,
+      });
       index += 1;
     }
   }
@@ -192,12 +205,13 @@ function extractSkills(lines: string[]): string[] {
 
 function extractExperience(lines: string[]): ResumeExperienceSuggestion[] {
   const suggestions: ResumeExperienceSuggestion[] = [];
-  for (const { header, date } of datedLines(lines)) {
+  for (const { header, sourceText, date } of datedLines(lines)) {
     const role = splitTitleAndOrganization(date.header || header);
     if (!role) continue;
     suggestions.push({
       title: role.first.slice(0, 120),
       company: role.second.slice(0, 120),
+      sourceText: sourceText.slice(0, 320),
       period: date.period,
       startDate: date.startDate,
       endDate: date.endDate,
@@ -215,22 +229,28 @@ function extractEducation(lines: string[]): ResumeEducationSuggestion[] {
       ? entries.map(({ header, date }) => ({
           header: date.header || header,
           date,
+          sourceText: [date.header || header, date.period]
+            .filter(Boolean)
+            .join(" | "),
         }))
-      : lines.map((header) => ({ header, date: null }));
+      : lines.map((header) => ({ header, date: null, sourceText: header }));
 
-  for (const { header, date } of candidates) {
+  for (const { header, date, sourceText } of candidates) {
     let pair = splitTitleAndOrganization(header);
+    let evidence = sourceText;
     if (!pair) {
       const index = lines.indexOf(header);
       const nextLine = lines[index + 1];
       if (qualificationPattern.test(header) && nextLine) {
         pair = { first: header, second: nextLine };
+        evidence = `${header} | ${nextLine}`;
       }
     }
     if (!pair || !qualificationPattern.test(pair.first)) continue;
     suggestions.push({
       qualification: pair.first.slice(0, 120),
       institution: pair.second.slice(0, 160),
+      sourceText: evidence.slice(0, 320),
       period: date?.period ?? "",
       startDate: date?.startDate ?? "",
       endDate: date?.endDate ?? "",
@@ -241,9 +261,37 @@ function extractEducation(lines: string[]): ResumeEducationSuggestion[] {
 
 export function extractResumeSuggestions(text: string): ResumeSuggestions {
   const sections = readSections(text.slice(0, 100_000));
+  const skills = extractSkills(sections.skills);
+  const experience = extractExperience(sections.experience);
+  const education = extractEducation(sections.education);
+  const reviewNotes = [
+    "These are text-pattern suggestions, not verified facts. Check every field before adding it to your profile.",
+  ];
+  if (!sections.skills.length && !sections.experience.length && !sections.education.length) {
+    reviewNotes.push(
+      "Standard Skills, Experience, or Education headings were not detected. Add missing details manually.",
+    );
+  } else {
+    if (sections.skills.length && !skills.length) {
+      reviewNotes.push(
+        "A Skills section was found, but no skills could be separated confidently. Review it manually.",
+      );
+    }
+    if (sections.experience.length && !experience.length) {
+      reviewNotes.push(
+        "Experience text was found, but role and date patterns could not be recognized. Add roles manually.",
+      );
+    }
+    if (sections.education.length && !education.length) {
+      reviewNotes.push(
+        "Education text was found, but qualification and institution patterns could not be recognized. Add education manually.",
+      );
+    }
+  }
   return {
-    skills: extractSkills(sections.skills),
-    experience: extractExperience(sections.experience),
-    education: extractEducation(sections.education),
+    skills,
+    experience,
+    education,
+    reviewNotes,
   };
 }

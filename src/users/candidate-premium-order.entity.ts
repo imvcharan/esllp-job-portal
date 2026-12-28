@@ -16,6 +16,9 @@ export type CandidatePremiumFulfillmentStatus =
   "pending" | "in_progress" | "completed" | "cancelled";
 
 @Entity({ name: "candidate_premium_orders" })
+@Index("IDX_candidate_premium_orders_pending_updated", ["updatedAt"], {
+  where: `"payment_status" = 'pending'`,
+})
 @Check("candidate_premium_orders_amount_paise_check", `"amount_paise" > 0`)
 @Check(
   "candidate_premium_orders_fulfillment_days_check",
@@ -24,7 +27,7 @@ export type CandidatePremiumFulfillmentStatus =
 @Check("candidate_premium_orders_currency_check", `"currency" = 'INR'`)
 @Check(
   "candidate_premium_orders_payment_status_check",
-  `"payment_status" IN ('pending', 'paid', 'partially_refunded', 'refunded')`,
+  `"payment_status" IN ('pending', 'expired', 'paid', 'partially_refunded', 'refunded')`,
 )
 @Check(
   "candidate_premium_orders_fulfillment_status_check",
@@ -75,6 +78,12 @@ export class CandidatePremiumOrder {
   @Column({ name: "amount_paise", type: "integer" })
   amountPaise!: number;
 
+  @Column({ name: "coupon_code", type: "varchar", length: 40, nullable: true })
+  couponCode!: string | null;
+
+  @Column({ name: "discount_amount_paise", type: "integer", default: 0 })
+  discountAmountPaise!: number;
+
   @Column({ name: "fulfillment_days", type: "integer", default: 0 })
   fulfillmentDays!: number;
 
@@ -87,7 +96,8 @@ export class CandidatePremiumOrder {
     length: 20,
     default: "pending",
   })
-  paymentStatus!: "pending" | "paid" | "partially_refunded" | "refunded";
+  paymentStatus!:
+    "pending" | "expired" | "paid" | "partially_refunded" | "refunded";
 
   @Column({
     name: "fulfillment_status",

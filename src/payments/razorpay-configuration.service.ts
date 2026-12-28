@@ -1,6 +1,6 @@
 import { Injectable, ServiceUnavailableException } from "@nestjs/common";
-import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { InjectDataSource, InjectRepository } from "@nestjs/typeorm";
+import { DataSource, Repository } from "typeorm";
 import { AuditService } from "../audit/audit.service";
 import { AuthenticatedUser } from "../auth/auth.types";
 import {
@@ -24,6 +24,7 @@ export class RazorpayConfigurationService {
     @InjectRepository(RazorpayConfiguration)
     private readonly configurations: Repository<RazorpayConfiguration>,
     private readonly audit: AuditService,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   async adminView() {
@@ -128,6 +129,7 @@ export class RazorpayConfigurationService {
       pastDueGraceDays: configuration?.pastDueGraceDays ?? 7,
       candidateWebhookPath: "/api/billing/razorpay/candidate-webhook",
       employerWebhookPath: "/api/billing/razorpay/webhook",
+      commercialWebhookPath: "/api/billing/razorpay/commercial-webhook",
     };
   }
 
@@ -265,138 +267,154 @@ export class RazorpayConfigurationService {
         "Set RAZORPAY_CONFIG_ENCRYPTION_KEY on the server before saving Razorpay secrets.",
       );
 
-    const configuration =
-      (await this.configurations.findOneBy({ id: 1 })) ??
-      this.configurations.create({
-        id: 1,
-        keyId: null,
-        enabled: false,
-        apiSecretEncrypted: null,
-        webhookSecretEncrypted: null,
-        starterPlanId: null,
-        starterAmountPaise: null,
-        growthPlanId: null,
-        growthAmountPaise: null,
-        businessPlanId: null,
-        businessAmountPaise: null,
-        enterprisePlanId: null,
-        enterpriseAmountPaise: null,
-        starterActiveJobs: 5,
-        starterSeats: 3,
-        starterResumeCredits: 0,
-        growthActiveJobs: 25,
-        growthSeats: 10,
-        growthResumeCredits: 25,
-        businessActiveJobs: 75,
-        businessSeats: 25,
-        businessResumeCredits: 100,
-        enterpriseActiveJobs: 1000,
-        enterpriseSeats: 100,
-        enterpriseResumeCredits: 500,
-        pastDueGraceDays: 7,
-      });
+    await this.dataSource.transaction(async (manager) => {
+      const configurations = manager.getRepository(RazorpayConfiguration);
+      const configuration =
+        (await configurations.findOne({
+          where: { id: 1 },
+          lock: { mode: "pessimistic_write" },
+        })) ??
+        configurations.create({
+          id: 1,
+          keyId: null,
+          enabled: false,
+          apiSecretEncrypted: null,
+          webhookSecretEncrypted: null,
+          starterPlanId: null,
+          starterAmountPaise: null,
+          growthPlanId: null,
+          growthAmountPaise: null,
+          businessPlanId: null,
+          businessAmountPaise: null,
+          enterprisePlanId: null,
+          enterpriseAmountPaise: null,
+          starterActiveJobs: 5,
+          starterSeats: 3,
+          starterResumeCredits: 0,
+          growthActiveJobs: 25,
+          growthSeats: 10,
+          growthResumeCredits: 25,
+          businessActiveJobs: 75,
+          businessSeats: 25,
+          businessResumeCredits: 100,
+          enterpriseActiveJobs: 1000,
+          enterpriseSeats: 100,
+          enterpriseResumeCredits: 500,
+          pastDueGraceDays: 7,
+        });
+      const plansBefore = this.auditPlanSnapshot(configuration);
 
-    if (dto.keyId !== undefined)
-      configuration.keyId = dto.keyId?.trim() || null;
-    if (dto.enabled !== undefined) configuration.enabled = dto.enabled;
-    if (dto.apiSecret?.trim())
-      configuration.apiSecretEncrypted = this.encrypt(dto.apiSecret.trim());
-    if (dto.webhookSecret?.trim())
-      configuration.webhookSecretEncrypted = this.encrypt(
-        dto.webhookSecret.trim(),
+      if (dto.keyId !== undefined)
+        configuration.keyId = dto.keyId?.trim() || null;
+      if (dto.enabled !== undefined) configuration.enabled = dto.enabled;
+      if (dto.apiSecret?.trim())
+        configuration.apiSecretEncrypted = this.encrypt(dto.apiSecret.trim());
+      if (dto.webhookSecret?.trim())
+        configuration.webhookSecretEncrypted = this.encrypt(
+          dto.webhookSecret.trim(),
+        );
+      if (dto.starterPlanId !== undefined)
+        configuration.starterPlanId = dto.starterPlanId?.trim() || null;
+      if (dto.starterAmountInr !== undefined)
+        configuration.starterAmountPaise =
+          dto.starterAmountInr === null
+            ? null
+            : Math.round(dto.starterAmountInr * 100);
+      if (dto.growthPlanId !== undefined)
+        configuration.growthPlanId = dto.growthPlanId?.trim() || null;
+      if (dto.growthAmountInr !== undefined)
+        configuration.growthAmountPaise =
+          dto.growthAmountInr === null
+            ? null
+            : Math.round(dto.growthAmountInr * 100);
+      if (dto.businessPlanId !== undefined)
+        configuration.businessPlanId = dto.businessPlanId?.trim() || null;
+      if (dto.businessAmountInr !== undefined)
+        configuration.businessAmountPaise =
+          dto.businessAmountInr === null
+            ? null
+            : Math.round(dto.businessAmountInr * 100);
+      if (dto.enterprisePlanId !== undefined)
+        configuration.enterprisePlanId = dto.enterprisePlanId?.trim() || null;
+      if (dto.enterpriseAmountInr !== undefined)
+        configuration.enterpriseAmountPaise =
+          dto.enterpriseAmountInr === null
+            ? null
+            : Math.round(dto.enterpriseAmountInr * 100);
+      if (dto.starterActiveJobs !== undefined)
+        configuration.starterActiveJobs = dto.starterActiveJobs;
+      if (dto.starterSeats !== undefined)
+        configuration.starterSeats = dto.starterSeats;
+      if (dto.starterResumeCredits !== undefined)
+        configuration.starterResumeCredits = dto.starterResumeCredits;
+      if (dto.growthActiveJobs !== undefined)
+        configuration.growthActiveJobs = dto.growthActiveJobs;
+      if (dto.growthSeats !== undefined)
+        configuration.growthSeats = dto.growthSeats;
+      if (dto.growthResumeCredits !== undefined)
+        configuration.growthResumeCredits = dto.growthResumeCredits;
+      if (dto.businessActiveJobs !== undefined)
+        configuration.businessActiveJobs = dto.businessActiveJobs;
+      if (dto.businessSeats !== undefined)
+        configuration.businessSeats = dto.businessSeats;
+      if (dto.businessResumeCredits !== undefined)
+        configuration.businessResumeCredits = dto.businessResumeCredits;
+      if (dto.enterpriseActiveJobs !== undefined)
+        configuration.enterpriseActiveJobs = dto.enterpriseActiveJobs;
+      if (dto.enterpriseSeats !== undefined)
+        configuration.enterpriseSeats = dto.enterpriseSeats;
+      if (dto.enterpriseResumeCredits !== undefined)
+        configuration.enterpriseResumeCredits = dto.enterpriseResumeCredits;
+      if (dto.pastDueGraceDays !== undefined)
+        configuration.pastDueGraceDays = dto.pastDueGraceDays;
+
+      await configurations.save(configuration);
+      await this.audit.record(
+        {
+          actorUserId: actor.id,
+          action: "admin.razorpay_configuration_updated",
+          targetType: "razorpay_configuration",
+          targetId: 1,
+          details: {
+            keyIdChanged: dto.keyId !== undefined,
+            enabled: configuration.enabled,
+            apiSecretChanged: Boolean(dto.apiSecret?.trim()),
+            webhookSecretChanged: Boolean(dto.webhookSecret?.trim()),
+            starterPlanChanged:
+              dto.starterPlanId !== undefined ||
+              dto.starterAmountInr !== undefined,
+            growthPlanChanged:
+              dto.growthPlanId !== undefined ||
+              dto.growthAmountInr !== undefined,
+            businessPlanChanged:
+              dto.businessPlanId !== undefined ||
+              dto.businessAmountInr !== undefined,
+            enterprisePlanChanged:
+              dto.enterprisePlanId !== undefined ||
+              dto.enterpriseAmountInr !== undefined,
+            entitlementsChanged: [
+              dto.starterActiveJobs,
+              dto.starterSeats,
+              dto.businessActiveJobs,
+              dto.businessSeats,
+              dto.starterResumeCredits,
+              dto.growthActiveJobs,
+              dto.growthSeats,
+              dto.growthResumeCredits,
+              dto.businessResumeCredits,
+              dto.enterpriseActiveJobs,
+              dto.enterpriseSeats,
+              dto.enterpriseResumeCredits,
+            ].some((value) => value !== undefined),
+            planConfigurationBefore: JSON.stringify(plansBefore),
+            planConfigurationAfter: JSON.stringify(
+              this.auditPlanSnapshot(configuration),
+            ),
+            pastDueGraceDays: configuration.pastDueGraceDays,
+          },
+        },
+        manager,
       );
-    if (dto.starterPlanId !== undefined)
-      configuration.starterPlanId = dto.starterPlanId?.trim() || null;
-    if (dto.starterAmountInr !== undefined)
-      configuration.starterAmountPaise =
-        dto.starterAmountInr === null
-          ? null
-          : Math.round(dto.starterAmountInr * 100);
-    if (dto.growthPlanId !== undefined)
-      configuration.growthPlanId = dto.growthPlanId?.trim() || null;
-    if (dto.growthAmountInr !== undefined)
-      configuration.growthAmountPaise =
-        dto.growthAmountInr === null
-          ? null
-          : Math.round(dto.growthAmountInr * 100);
-    if (dto.businessPlanId !== undefined)
-      configuration.businessPlanId = dto.businessPlanId?.trim() || null;
-    if (dto.businessAmountInr !== undefined)
-      configuration.businessAmountPaise =
-        dto.businessAmountInr === null
-          ? null
-          : Math.round(dto.businessAmountInr * 100);
-    if (dto.enterprisePlanId !== undefined)
-      configuration.enterprisePlanId = dto.enterprisePlanId?.trim() || null;
-    if (dto.enterpriseAmountInr !== undefined)
-      configuration.enterpriseAmountPaise =
-        dto.enterpriseAmountInr === null
-          ? null
-          : Math.round(dto.enterpriseAmountInr * 100);
-    if (dto.starterActiveJobs !== undefined)
-      configuration.starterActiveJobs = dto.starterActiveJobs;
-    if (dto.starterSeats !== undefined)
-      configuration.starterSeats = dto.starterSeats;
-    if (dto.starterResumeCredits !== undefined)
-      configuration.starterResumeCredits = dto.starterResumeCredits;
-    if (dto.growthActiveJobs !== undefined)
-      configuration.growthActiveJobs = dto.growthActiveJobs;
-    if (dto.growthSeats !== undefined)
-      configuration.growthSeats = dto.growthSeats;
-    if (dto.growthResumeCredits !== undefined)
-      configuration.growthResumeCredits = dto.growthResumeCredits;
-    if (dto.businessActiveJobs !== undefined)
-      configuration.businessActiveJobs = dto.businessActiveJobs;
-    if (dto.businessSeats !== undefined)
-      configuration.businessSeats = dto.businessSeats;
-    if (dto.businessResumeCredits !== undefined)
-      configuration.businessResumeCredits = dto.businessResumeCredits;
-    if (dto.enterpriseActiveJobs !== undefined)
-      configuration.enterpriseActiveJobs = dto.enterpriseActiveJobs;
-    if (dto.enterpriseSeats !== undefined)
-      configuration.enterpriseSeats = dto.enterpriseSeats;
-    if (dto.enterpriseResumeCredits !== undefined)
-      configuration.enterpriseResumeCredits = dto.enterpriseResumeCredits;
-    if (dto.pastDueGraceDays !== undefined)
-      configuration.pastDueGraceDays = dto.pastDueGraceDays;
-
-    await this.configurations.save(configuration);
-    await this.audit.record({
-      actorUserId: actor.id,
-      action: "admin.razorpay_configuration_updated",
-      targetType: "razorpay_configuration",
-      targetId: 1,
-      details: {
-        keyIdChanged: dto.keyId !== undefined,
-        enabled: configuration.enabled,
-        apiSecretChanged: Boolean(dto.apiSecret?.trim()),
-        webhookSecretChanged: Boolean(dto.webhookSecret?.trim()),
-        starterPlanChanged:
-          dto.starterPlanId !== undefined || dto.starterAmountInr !== undefined,
-        growthPlanChanged:
-          dto.growthPlanId !== undefined || dto.growthAmountInr !== undefined,
-        businessPlanChanged:
-          dto.businessPlanId !== undefined ||
-          dto.businessAmountInr !== undefined,
-        enterprisePlanChanged:
-          dto.enterprisePlanId !== undefined ||
-          dto.enterpriseAmountInr !== undefined,
-        entitlementsChanged: [
-          dto.starterActiveJobs,
-          dto.starterSeats,
-          dto.growthActiveJobs,
-          dto.growthSeats,
-          dto.businessActiveJobs,
-          dto.businessSeats,
-          dto.starterResumeCredits,
-          dto.growthResumeCredits,
-          dto.businessResumeCredits,
-          dto.enterpriseActiveJobs,
-          dto.enterpriseSeats,
-          dto.enterpriseResumeCredits,
-        ].some((value) => value !== undefined),
-        pastDueGraceDays: configuration.pastDueGraceDays,
-      },
     });
     return this.adminView();
   }
@@ -424,6 +442,78 @@ export class RazorpayConfigurationService {
     return {
       connected: true,
       mode: keyId.startsWith("rzp_test_") ? "test" : "live",
+    };
+  }
+
+  async validateEmployerPlans() {
+    const { keyId, apiSecret } = await this.credentials();
+    if (!keyId || !apiSecret)
+      throw new ServiceUnavailableException(
+        "Configure Razorpay credentials before validating employer plans.",
+      );
+    const plans = await this.employerPlans();
+    const results = await Promise.all(
+      Object.entries(plans).map(async ([key, plan]) => {
+        if (!plan.planId || plan.amountInr === null || plan.amountInr <= 0)
+          return {
+            key,
+            valid: false,
+            error: "Set a Razorpay plan ID and positive INR price.",
+          };
+        try {
+          const response = await fetch(
+            `https://api.razorpay.com/v1/plans/${encodeURIComponent(plan.planId)}`,
+            {
+              headers: {
+                Authorization: `Basic ${Buffer.from(`${keyId}:${apiSecret}`).toString("base64")}`,
+                "Content-Type": "application/json",
+              },
+              signal: AbortSignal.timeout(15_000),
+            },
+          );
+          if (!response.ok)
+            return {
+              key,
+              valid: false,
+              error: `Razorpay rejected the plan lookup (HTTP ${response.status}).`,
+            };
+          const providerPlan: unknown = await response.json().catch(() => null);
+          if (
+            typeof providerPlan !== "object" ||
+            providerPlan === null ||
+            Array.isArray(providerPlan)
+          )
+            return {
+              key,
+              valid: false,
+              error: "Razorpay returned an invalid plan response.",
+            };
+          const planRecord = providerPlan as Record<string, unknown>;
+          const valid =
+            planRecord.id === plan.planId &&
+            planRecord.currency === "INR" &&
+            planRecord.period === "monthly" &&
+            planRecord.interval === 1 &&
+            planRecord.amount === Math.round(plan.amountInr * 100);
+          return {
+            key,
+            valid,
+            error: valid
+              ? null
+              : "Provider plan currency, cadence, or amount does not match the configured plan.",
+          };
+        } catch {
+          return {
+            key,
+            valid: false,
+            error: "Razorpay plan lookup failed; retry validation.",
+          };
+        }
+      }),
+    );
+    return {
+      valid: results.every((result) => result.valid),
+      plans: results,
     };
   }
 
@@ -465,5 +555,38 @@ export class RazorpayConfigurationService {
         `${name} must be a non-negative INR amount.`,
       );
     return value;
+  }
+
+  private auditPlanSnapshot(configuration: RazorpayConfiguration) {
+    return {
+      starter: {
+        planId: configuration.starterPlanId,
+        amountPaise: configuration.starterAmountPaise,
+        activeJobs: configuration.starterActiveJobs,
+        seats: configuration.starterSeats,
+        resumeCredits: configuration.starterResumeCredits,
+      },
+      growth: {
+        planId: configuration.growthPlanId,
+        amountPaise: configuration.growthAmountPaise,
+        activeJobs: configuration.growthActiveJobs,
+        seats: configuration.growthSeats,
+        resumeCredits: configuration.growthResumeCredits,
+      },
+      business: {
+        planId: configuration.businessPlanId,
+        amountPaise: configuration.businessAmountPaise,
+        activeJobs: configuration.businessActiveJobs,
+        seats: configuration.businessSeats,
+        resumeCredits: configuration.businessResumeCredits,
+      },
+      enterprise: {
+        planId: configuration.enterprisePlanId,
+        amountPaise: configuration.enterpriseAmountPaise,
+        activeJobs: configuration.enterpriseActiveJobs,
+        seats: configuration.enterpriseSeats,
+        resumeCredits: configuration.enterpriseResumeCredits,
+      },
+    };
   }
 }

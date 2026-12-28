@@ -22,6 +22,7 @@ import { CandidateStorageModule } from "../users/candidate-storage.module";
 import { EmployerOrganization } from "../employers/organization.entity";
 import { PaymentsModule } from "../payments/payments.module";
 import { FeaturedJobPlacement } from "../employers/featured-job-placement.entity";
+import { PublicCompanyDirectoryService } from "./public-company-directory.service";
 
 @Module({
   imports: [
@@ -46,7 +47,11 @@ import { FeaturedJobPlacement } from "../employers/featured-job-placement.entity
     PaymentsModule,
   ],
   controllers: [JobsController, AdminJobsController, PublicJobPagesController],
-  providers: [JobsService, CandidateSavedSearchesService],
-  exports: [JobsService],
+  providers: [
+    JobsService,
+    CandidateSavedSearchesService,
+    PublicCompanyDirectoryService,
+  ],
+  exports: [JobsService, PublicCompanyDirectoryService],
 })
 export class JobsModule {}

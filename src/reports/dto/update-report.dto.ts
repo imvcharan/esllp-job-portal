@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString, MaxLength } from "class-validator";
+import { IsIn, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 import { ReportStatus } from "../report.entity";
 
 export class UpdateReportDto {
@@ -7,6 +7,7 @@ export class UpdateReportDto {
 
   @IsOptional()
   @IsString()
+  @MinLength(5)
   @MaxLength(1000)
   resolutionNote?: string;
 

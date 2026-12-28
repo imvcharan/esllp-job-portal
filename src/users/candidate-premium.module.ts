@@ -8,10 +8,11 @@ import {
   CandidatePremiumWebhookController,
 } from "./candidate-premium.controller";
 import { CandidatePremiumService } from "./candidate-premium.service";
+import { CandidatePremiumOrderExpiryProcessor } from "./candidate-premium-order-expiry-processor.service";
 
 @Module({
   imports: [CandidateDataModule, AuthModule, AuditModule, PaymentsModule],
   controllers: [CandidatePremiumController, CandidatePremiumWebhookController],
-  providers: [CandidatePremiumService],
+  providers: [CandidatePremiumService, CandidatePremiumOrderExpiryProcessor],
 })
 export class CandidatePremiumModule {}

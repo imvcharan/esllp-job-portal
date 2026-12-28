@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { ForbiddenException } = require("@nestjs/common");
 const { plainToInstance } = require("class-transformer");
 const { validate } = require("class-validator");
 const { EmployersService } = require("../dist/employers/employers.service.js");
@@ -85,6 +86,32 @@ function createApplicantsService() {
   service.auditService = { record: async () => undefined };
   return { service, calls };
 }
+
+test("billing-only company members cannot access candidate application details", async () => {
+  const service = Object.create(EmployersService.prototype);
+  service.getContext = async () => ({
+    organization: { id: 21 },
+    membership: { role: "billing" },
+  });
+
+  await assert.rejects(
+    service.listApplicants({ id: 7 }, {}),
+    ForbiddenException,
+  );
+});
+
+test("billing-only company members cannot access interview schedules", async () => {
+  const service = Object.create(EmployersService.prototype);
+  service.getContext = async () => ({
+    organization: { id: 21 },
+    membership: { role: "billing" },
+  });
+
+  await assert.rejects(
+    service.listInterviews({ id: 7 }),
+    ForbiddenException,
+  );
+});
 
 test("applicant filters validate stages and apply tag, assignee, sorting, and literal search terms", async () => {
   const { service, calls } = createApplicantsService();

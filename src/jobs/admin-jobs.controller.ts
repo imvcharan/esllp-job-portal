@@ -2,17 +2,20 @@ import {
   Body,
   Controller,
   Delete,
+  DefaultValuePipe,
   Get,
   NotFoundException,
   Param,
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from "@nestjs/common";
 import { Request } from "express";
 import { AuthenticatedUser } from "../auth/auth.types";
+import { AdminPermissions } from "../auth/admin-permissions";
 import { CurrentUser } from "../auth/current-user.decorator";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { Roles } from "../auth/roles.decorator";
@@ -22,17 +25,29 @@ import { CreateJobDto } from "./dto/create-job.dto";
 import { UpdateJobDto } from "./dto/update-job.dto";
 import { ModerateJobDto } from "./dto/moderate-job.dto";
 import { CreateFeaturedPlacementDto } from "./dto/create-featured-placement.dto";
+import { CancelFeaturedPlacementDto } from "./dto/cancel-featured-placement.dto";
 import { JobsService } from "./jobs.service";
 
 @Controller("admin/jobs")
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.STAFF, UserRole.ADMIN, UserRole.SUPERADMIN)
+@AdminPermissions("jobs")
 export class AdminJobsController {
   constructor(private readonly jobsService: JobsService) {}
 
   @Get()
-  findAll() {
-    return this.jobsService.findAllForAdministration();
+  findAll(
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query("limit", new DefaultValuePipe(25), ParseIntPipe) limit = 25,
+    @Query("q") query?: string,
+    @Query("status") status?: string,
+    @Query("company") company?: string,
+  ) {
+    return this.jobsService.findAllForAdministration(page, limit, {
+      query,
+      status,
+      company,
+    });
   }
 
   @Get("featured-placements")
@@ -51,9 +66,10 @@ export class AdminJobsController {
   @Patch("featured-placements/:id/cancel")
   cancelFeaturedPlacement(
     @Param("id", ParseIntPipe) id: number,
+    @Body() dto: CancelFeaturedPlacementDto,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    return this.jobsService.cancelFeaturedPlacement(id, actor);
+    return this.jobsService.cancelFeaturedPlacement(id, dto.reason, actor);
   }
 
   @Post()

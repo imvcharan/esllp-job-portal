@@ -8,10 +8,13 @@ import {
   Patch,
   UseGuards,
   ConflictException,
+  DefaultValuePipe,
+  Query,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
+import { AdminPermissions } from "../auth/admin-permissions";
 import { CurrentUser } from "../auth/current-user.decorator";
 import { AuthenticatedUser } from "../auth/auth.types";
 import { AuditService } from "../audit/audit.service";
@@ -24,6 +27,7 @@ import { ReviewCompanyVerificationDto } from "./dto/review-company-verification.
 @Controller("admin/employers")
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.STAFF, UserRole.ADMIN, UserRole.SUPERADMIN)
+@AdminPermissions("employers")
 export class AdminEmployersController {
   constructor(
     @InjectRepository(User)
@@ -47,8 +51,13 @@ export class AdminEmployersController {
   }
 
   @Get("organizations/verification")
-  pendingCompanyVerifications() {
-    return this.organizations.find({
+  async pendingCompanyVerifications(
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query("limit", new DefaultValuePipe(25), ParseIntPipe) limit = 25,
+  ) {
+    const safePage = Math.min(1_000_000, Math.max(1, page));
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const [items, total] = await this.organizations.findAndCount({
       select: {
         id: true,
         name: true,
@@ -60,7 +69,10 @@ export class AdminEmployersController {
       },
       where: { verificationStatus: "pending" },
       order: { verificationRequestedAt: "ASC", id: "ASC" },
+      skip: (safePage - 1) * safeLimit,
+      take: safeLimit,
     });
+    return { items, total, page: safePage, limit: safeLimit };
   }
 
   @Patch("organizations/:id/verification")
@@ -69,24 +81,36 @@ export class AdminEmployersController {
     @Body() dto: ReviewCompanyVerificationDto,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    const organization = await this.organizations.findOneBy({ id });
-    if (!organization)
-      throw new NotFoundException("Company workspace was not found.");
-    if (organization.verificationStatus !== "pending")
-      throw new ConflictException(
-        "Only pending company-verification requests can be reviewed.",
-      );
-    organization.verificationStatus = dto.status;
-    organization.verificationNote = dto.reason.trim();
-    organization.verifiedAt = dto.status === "verified" ? new Date() : null;
-    const saved = await this.organizations.save(organization);
-    await this.audit.record({
-      actorUserId: actor.id,
-      action: `admin.company_verification_${dto.status}`,
-      targetType: "employer_organization",
-      targetId: saved.id,
-      details: { reason: saved.verificationNote },
-    });
+    const saved = await this.organizations.manager.transaction(
+      async (manager) => {
+        const organizations = manager.getRepository(EmployerOrganization);
+        const organization = await organizations.findOne({
+          where: { id },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!organization)
+          throw new NotFoundException("Company workspace was not found.");
+        if (organization.verificationStatus !== "pending")
+          throw new ConflictException(
+            "Only pending company-verification requests can be reviewed.",
+          );
+        organization.verificationStatus = dto.status;
+        organization.verificationNote = dto.reason.trim();
+        organization.verifiedAt = dto.status === "verified" ? new Date() : null;
+        const updated = await organizations.save(organization);
+        await this.audit.record(
+          {
+            actorUserId: actor.id,
+            action: `admin.company_verification_${dto.status}`,
+            targetType: "employer_organization",
+            targetId: updated.id,
+            details: { reason: updated.verificationNote },
+          },
+          manager,
+        );
+        return updated;
+      },
+    );
     return {
       id: saved.id,
       verificationStatus: saved.verificationStatus,

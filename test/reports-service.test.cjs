@@ -74,6 +74,10 @@ test("moderators must start review before recording a report action", async () =
     BadRequestException,
   );
   await service.update(9, { status: ReportStatus.REVIEWING }, { id: 3 });
+  await assert.rejects(
+    service.update(9, { status: ReportStatus.ACTIONED }, { id: 3 }),
+    BadRequestException,
+  );
   const updated = await service.update(
     9,
     {
