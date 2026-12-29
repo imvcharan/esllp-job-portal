@@ -74,11 +74,13 @@ export class JobRequiredDocumentDto {
 export class CreateEmployerJobDto {
   @IsString()
   @MinLength(2)
+  @Matches(/\S/)
   @MaxLength(160)
   title!: string;
 
   @IsString()
   @MinLength(2)
+  @Matches(/\S/)
   @MaxLength(120)
   location!: string;
 
@@ -189,6 +191,11 @@ export class BulkCreateEmployerJobsDto {
   @ValidateNested({ each: true })
   @Type(() => CreateEmployerJobDto)
   jobs!: CreateEmployerJobDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  batchKey?: string;
 }
 
 export class BulkValidateEmployerJobsDto {

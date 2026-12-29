@@ -748,9 +748,31 @@ test("job modal close paths restore focus to the opener", () => {
     html,
     /function closeJobModal\(\)[\s\S]*?jobModalOpener\?\.isConnected[\s\S]*?jobModalOpener\.focus\(\)/,
   );
-  assert.match(html, /if \(event\.key === "Escape"\) \{\s+closeJobModal\(\)/);
+  assert.match(html, /if \(event\.key === "Escape"\) \{\s+closeJobModerationDialog\(null\);\s+closeJobHistoryDialog\(\);\s+closeJobModal\(\)/);
   assert.match(html, /addEventListener\("click", closeJobModal\)/);
   assert.match(html, /if \(event\.target === jobModal\) closeJobModal\(\)/);
+});
+
+test("job moderation and revision history use accessible dialogs", () => {
+  const html = readFileSync("public/admin/index.html", "utf8");
+  assert.match(html, /id="job-moderation-modal" role="dialog" aria-modal="true"/);
+  assert.match(html, /name="reason" minlength="3" maxlength="1000" required/);
+  assert.match(html, /requestJobModerationReason\(\s+job,\s+"rejected"/);
+  assert.match(html, /id="job-history-modal" role="dialog" aria-modal="true"/);
+  assert.match(html, /\/api\/admin\/jobs\/\$\{encodeURIComponent\(job\.id\)\}\/revisions/);
+  assert.match(html, /Compare saved fields/);
+  assert.doesNotMatch(html, /JSON\.stringify\(revision\.snapshot, null, 2\)/);
+});
+
+test("employer job renewal steps and repeated publication outcomes are clear", () => {
+  const html = publicAssets();
+  assert.match(html, /To renew, update the deadline, save, then submit again/);
+  assert.match(html, /result\.alreadyPublished/);
+  assert.match(html, /result\.alertResult\?\.processingError/);
+  assert.match(html, /Job published, but job-alert processing failed/);
+  assert.match(html, /This job is already published; no additional alert emails were queued/);
+  assert.match(html, /Load this version into the editor/);
+  assert.match(html, /jobRevisionDiffMarkup\(result\.items, true\)/);
 });
 
 test("candidate dashboard and reports failures include persistent retry actions", () => {
@@ -819,6 +841,24 @@ test("approved jobs held for paid posting explain the hold and link to billing",
   assert.match(html, /requiresPostingPurchase/);
   assert.match(html, /approved · billing required/);
   assert.match(html, /href="#dashboard\/billing">Go to billing/);
+});
+
+test("billing UI distinguishes plan slots, paid posting add-ons, and seat overages", () => {
+  const html = publicAssets();
+
+  assert.match(html, /dashboard\.limits\.planJobsUsed/);
+  assert.match(html, /dashboard\.metrics\.paidPostingJobs/);
+  assert.match(html, /dashboard\.limits\.seatsUsed/);
+  assert.match(html, /dashboard\.limits\.seatsOverLimit/);
+  assert.match(html, /!job\.paidPostingOrderId/);
+  assert.match(html, /Existing members remain active/);
+});
+
+test("job lifecycle confirmations disclose cancelled featured placements and refund handling", () => {
+  const script = readFileSync("public/app.js", "utf8");
+
+  assert.match(script, /featured placement\(s\) were cancelled because the deadline changed/);
+  assert.match(script, /featured placement\(s\) were cancelled; no automatic refund was issued/);
 });
 
 test("candidate saved searches can edit filters and explain the master email preference", () => {

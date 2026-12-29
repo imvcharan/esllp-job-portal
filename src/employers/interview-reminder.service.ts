@@ -136,6 +136,8 @@ export class InterviewReminderService implements OnModuleInit, OnModuleDestroy {
         LEFT JOIN candidate_profiles profile
           ON profile.user_id = candidate.id
         WHERE interview.status = 'scheduled'
+          AND interview.candidate_response <> 'declined'
+          AND interview.candidate_response <> 'reschedule_requested'
           AND candidate.is_active = true
           AND interview.starts_at > now() + INTERVAL '15 minutes'
           AND interview.starts_at <= now() + INTERVAL '24 hours'

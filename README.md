@@ -148,12 +148,13 @@ authoritative fallback.
 
 Employer subscription checkout reuses pending provider subscriptions; a worker
 periodically reconciles provider status and admins can run an audited
-reconciliation from **Background jobs**. Paid plan limits are snapshotted at
-activation. `past_due` subscriptions keep paid entitlements through the
-configurable grace period (default 7 days after the paid period end), then fall
-back to free limits. Resume unlock credits use calendar months in the
-Asia/Kolkata time zone and append-only credit events preserve the original plan
-and allowance snapshot. Candidate checkout reuses a valid pending Razorpay
+reconciliation from **Background jobs**. Reconciliation rotates through linked
+subscriptions in batches. Paid plan limits and prices are snapshotted at
+activation and remain in effect for that subscription. `past_due` subscriptions
+keep paid entitlements through the configurable grace period (default 7 days
+after the paid period end), then fall back to free limits. Resume unlock credits
+use calendar months in the Asia/Kolkata time zone, and append-only credit events
+preserve the original plan and allowance snapshot. Candidate checkout reuses a valid pending Razorpay
 order. Processed refund webhooks are deduplicated and reflected in the financial
 ledger and net revenue summaries. A replayed capture cannot overwrite a refund.
 Invoice links are looked up against the signed-in customer’s payment record and
@@ -504,6 +505,7 @@ The admin overview includes pending job review, open report, company verificatio
 Closing a report requires an internal resolution note describing the action taken or why no action was needed. Featured placements require either a recorded payment reference or a complimentary-authorization reason, and cancellation requires a reason; the placement form records payment references but does not itself verify payment capture. CMS preview uses escaped plain text, and content must pass an independent reviewer before publication.
 
 - `/api/admin/jobs` — list, create, edit, and archive jobs
+- `/api/admin/jobs/:jobId/revisions` — view the latest 100 saved job snapshots
 - `/api/admin/employers` — list active employer accounts for authorized job assignment
 - `/api/admin/users/:id/employer-approval` — superadmin approve/reject a verified employer registration
 - `/api/admin/users` — paginated user list, superadmin-only account creation for employers/staff/admins, and role/status updates
@@ -532,6 +534,27 @@ entitlements, and credits are admin-configurable; provider plan IDs and prices
 must match. These amounts and limits are examples, not market-validated
 commitments.
 
+Employer signup checks public company profiles for likely name/domain matches
+and suggests signing in or requesting a team invitation; private or unpublished
+organizations are not exposed by this lookup. These results include approved
+companies with current roles only; users joining a private or inactive workspace
+should contact its owner or support rather than registering another workspace.
+Owners/admins can upload a
+normalized company logo, submit a legal entity name, registration number,
+jurisdiction, and public HTTPS evidence URL for company verification, and attach
+up to five scanned PDF/DOCX supporting documents while the request is pending.
+Company verification is separate from employer account approval. Verification
+history is retained for the organization, and a company name or website change
+invalidates the current verification and requires a new review. Verified
+companies can also submit corrected registration details; the previous decision
+remains in history while the correction is reviewed. Owners/admins may delete
+supporting files on demand after review; the review outcome and audit history
+remain. Review decisions create an in-app notification for the requester (or
+current owner for legacy requests). Team invitations can be revoked before
+acceptance. Administrators with employer-management permission can recover
+company ownership to an active, email-verified, approved employer member; the
+change is audited and notifies affected members.
+
 The hiring workflow includes paginated applicant search and filters, status
 history, company-private notes and tags, candidate-consented profile/resume
 access, two-way application messages, withdrawal-request review, interview
@@ -548,13 +571,16 @@ recruiter, hiring manager, and billing. Invitations are created by an active,
 approved employer account. A new invitee can register directly from the
 invitation link and verify their email; the read-only preview remains limited
 until administrator approval. Invitations last 30 days and owners/admins can
-resend them. Seat limits include pending invitations. Switching between
+resend them. Seat limits include pending invitations. Existing seats are not
+revoked on downgrade; over-limit workspaces are shown in billing and cannot
+invite more members until they remove seats or upgrade. Switching between
 organizations is supported for users who belong to more than one company.
 
 When a subscription is halted or cancelled, the organization returns to Free
-capacity. The most recently created active jobs are retained up to that quota;
-older excess jobs are closed automatically, and are not republished if the
-paid plan is later restored.
+capacity. The most recently created plan-funded active jobs are retained up to
+that quota; older excess plan-funded jobs are closed automatically, and are not
+republished if the paid plan is later restored. One-time paid postings are
+separate add-on slots and do not consume subscription job capacity.
 
 Employer routes (bearer token required; organization-scoped routes accept
 `X-Organization-Id`):
@@ -564,6 +590,8 @@ Employer routes (bearer token required; organization-scoped routes accept
 - `GET|PATCH /api/employer/company` — read or update company details
 - `GET|POST /api/employer/jobs` and `PATCH /api/employer/jobs/:jobId` — list and manage company jobs, including up to 10 required/optional application questions and 5 required/optional PDF/DOCX documents
 - `POST /api/employer/jobs/:jobId/publish` and `/close` — submit new or previously closed listings for administrator review, or close an approved listing
+- `GET /api/employer/jobs/:jobId/revisions` — compare the latest 100 snapshots and load an earlier version into the editor; saving creates a new revision and does not restore the job's lifecycle status
+- Renewing an expired job requires setting a non-past deadline. If its expiry worker has not yet closed the row and approval is disabled, changing the deadline to today or later renews the active listing; with approval enabled the edit is paused for review. After the worker closes the row, save the deadline update and submit/publish the inactive listing again. Each actual publication cycle can enqueue a fresh candidate-alert run.
 - `GET /api/employer/applications` — search/filter organization applicants
 - `PUT /api/employer/applications/:applicationId/scorecard` — save the signed-in reviewer’s private 1–5 ratings and recommendation; scorecards are visible only to authorized members of the same company
 - `GET|POST /api/employer/candidate-searches` and `DELETE /api/employer/candidate-searches/:searchId` — list/save/delete organization-scoped recruiter searches
@@ -582,6 +610,7 @@ Employer routes (bearer token required; organization-scoped routes accept
 - `POST /api/employer/billing/subscribe`, `/api/employer/billing/verify`, and `/api/employer/billing/cancel` — manage subscriptions
 - `POST /api/billing/razorpay/webhook` — Razorpay subscription event endpoint (provider signature required)
 - `GET /companies/:slug` and `/companies/id/:id` — public company profile with current public jobs and an explicitly sourced employer-account approval status
+- `GET /api/admin/employers/organizations/:id/ownership-candidates` and `PATCH /api/admin/employers/organizations/:id/ownership` — review eligible owner targets and recover company ownership (employer-management permission required)
 - `PATCH /api/admin/jobs/:id/moderation` — staff/admin/superadmin approval, rejection, or pause with a required reason and audit record
 - `GET /api/admin/email-outbox` and `POST /api/admin/email-outbox/:id/retry` — review failed notification delivery metadata and manually retry a failed email (admin/superadmin)
 - `GET /api/admin/notification-templates`, `PUT /api/admin/notification-templates/:key`, and `POST /api/admin/notification-templates/:key/reset` — superadmin-managed, reason-required, audited email templates for account access, applications, job alerts, interviews, and team invitations
@@ -616,13 +645,19 @@ Razorpay is optional for Free-plan use. To enable paid checkout:
    dashboard and are charged as one-time INR payments.
 5. Configure a third Razorpay webhook pointing to
    `https://<your-domain>/api/billing/razorpay/commercial-webhook`, using the
-   same `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured`.
+   same `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured` and
+   `refund.processed`.
    Employer one-time product prices are disabled until configured in the admin
    Commercial controls page. The job-posting charge is available only after
-   moderation approval and when the employer has no included active-job slot.
-   Featured placements use configured per-day pricing. Branding, agency,
+   moderation approval and when the employer has no included active-job slot;
+   each purchased posting is an additional slot for that job. Featured
+   placements use configured per-day pricing, must end by the job application
+   deadline, and reserve overlapping windows before checkout. Branding, agency,
    managed-hiring, and enterprise requests are quote workflows, not automatic
-   charges or a promise of integrations or service delivery.
+   charges or a promise of integrations or service delivery. A full refund
+   revokes the purchased posting or featured placement; partial refunds keep
+   the entitlement. Closing a job or shortening its deadline cancels affected
+   featured placements, with no automatic refund.
 6. Test subscription and candidate/employer checkouts and webhook delivery in Razorpay test mode against staging
    before using live keys. Never put API secrets or webhook secrets in browser
    code or commit them.
@@ -645,7 +680,7 @@ staging verification are complete.
 
 ## Backend implementation status
 
-This is not yet a complete production job portal. The admin UI uses live data for job listings, organizations, aggregate application metrics, activity, superadmin-visible user accounts, and audit events. Job listings include optional application deadlines, opening counts, and salary currency/pay period; expired listings are hidden from public search and cannot accept applications. Candidate accounts have a private profile editor, interactive photo crop, private PDF resume storage, experience and education history, career preferences, professional links, saved jobs/searches, and application tracking. Candidates can independently choose to attach their current resume and share a profile snapshot on each application; they can request withdrawal at any active stage, with employer confirmation required, and may reapply after confirmation while the job remains open. Approved employers have organization-scoped job management, applicant workflows, bulk status updates, team access, notifications, and interview scheduling. Employers always see the candidate's account name; additional profile details and resumes are shared only according to candidate consent. Application status emails, interview notices, and matching job alerts use SMTP. Production database, SMTP, Supabase Storage, Razorpay, backups, and deployment still require configuration and staging verification.
+This is not yet a complete production job portal. The admin UI uses live data for job listings, organizations, aggregate application metrics, activity, superadmin-visible user accounts, and audit events. Job listings include optional application deadlines, opening counts, and salary currency/pay period; listings with an application deadline are closed after it passes, while listings without a deadline remain active until manually closed. Overdue deadlines are excluded from active-job quota checks even if the expiry worker is delayed. Expiry and moderation decisions are audited, notify employer stakeholders in-app, and create revision snapshots; authorized job managers and administrators can compare the latest 100 revisions and load earlier content into an editor, where saving creates a new revision without restoring lifecycle status. Actual re-publications start a new idempotent candidate-alert generation. Candidate accounts have a private profile editor, interactive photo crop, private PDF resume storage, experience and education history, career preferences, professional links, saved jobs/searches, and application tracking. Candidates can independently choose to attach their current resume and share a profile snapshot on each application; they can request withdrawal at any active stage, with employer confirmation required, and may reapply after confirmation while the job remains open. Approved employers have organization-scoped job management, applicant workflows, bulk status updates, team access, notifications, and interview scheduling. Employers always see the candidate's account name; additional profile details and resumes are shared only according to candidate consent. Application status emails, interview notices, and matching job alerts use SMTP. Production database, SMTP, Supabase Storage, Razorpay, backups, and deployment still require configuration and staging verification.
 
 Before production, configure HTTPS, establish PostgreSQL backups/restore tests, test SMTP delivery, apply migrations against a staging database, and arrange security review and superadmin MFA. Validate Razorpay plans, displayed prices, webhooks, subscription changes, cancellation, and payment failure handling in staging before enabling paid checkout. Establish monitoring/alerting, incident ownership, customer-support response ownership, and recovery procedures. Configure and verify malware scanning/quarantine for uploads before accepting real resumes. Review the Privacy and Terms pages against the business's actual data-retention, deletion, cookie/analytics, and service terms; the current pages are only high-level summaries.
 
@@ -679,7 +714,7 @@ Useful API routes:
 - `GET /api/admin/privacy-requests` and `PATCH /api/admin/privacy-requests/:id` — superadmin-only candidate deletion-request review queue with approve-and-schedule, review, and defer actions
 - `GET /api/admin/candidate-premium/products`, `PATCH /api/admin/candidate-premium/products/:key`, `GET /api/admin/candidate-premium/orders`, and `PATCH /api/admin/candidate-premium/orders/:id/fulfillment` — billing-permission-gated candidate service pricing and fulfillment controls
 - `GET /api/employer/commercial/products`, `/orders`, `/requests`; `POST /api/employer/commercial/job-posting/checkout`, `/featured/checkout`, `/verify`, `/requests`; `PATCH /api/employer/commercial/requests/:id/respond` — employer one-time product checkout and service quote workflows
-- `POST /api/billing/razorpay/commercial-webhook` — verify and reconcile captured employer one-time payments
+- `POST /api/billing/razorpay/commercial-webhook` — verify captured employer one-time payments and process refunds
 - `GET /api/admin/commercial/products`, `/revenue`, `/requests`; `PATCH /api/admin/commercial/products/:key`, `/requests/:id` — billing-permission-gated pricing and quote management
 - `GET /api/admin/employer-commercial/action-required` and `POST /api/admin/employer-commercial/orders/:id/retry-fulfillment` — billing-permission-gated recovery for captured orders whose delivery needs review
 - `POST /api/candidate/premium/checkout` accepts an optional `couponCode`; coupons are one-time candidate-service discounts and cannot be applied to employer subscriptions
@@ -760,14 +795,23 @@ npm run start:prod
 
 Configure `DATABASE_URL` or `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DATABASE` using the connection details from the hosting provider. Set `POSTGRES_SSL=true` if the provider requires TLS. If the provider uses a private database CA, download its root certificate and set the complete PEM value as `POSTGRES_SSL_CA`; certificate verification remains enabled. Keep credentials in the hosting provider's environment settings and never commit them. `PORT` is supplied by the hosting provider when applicable. The initial schema migrations run automatically when the application starts. Existing MySQL or local SQLite data is not copied automatically; export and import any data you need into PostgreSQL separately.
 
-### Private candidate file storage
+### Private candidate and company file storage
 
-Candidate photo and resume uploads require Supabase Storage in addition to the PostgreSQL database:
+Candidate photo, resume, application, employer-logo, and company-verification
+uploads use Supabase Storage in addition to the PostgreSQL database:
 
 1. In Supabase Storage, create a bucket named `candidate-private` and keep it **private**. Do not add public read policies. The API checks the bucket's `public` flag before uploads and signed-link creation; a public bucket fails closed. This check cannot inspect custom PostgreSQL RLS policies, so also verify in the Supabase Storage Policies page that no `anon`/`public` policy grants reads on `storage.objects`.
-2. Set the bucket file-size limit to at least 8 MB and allow only `image/webp`, `application/pdf`, and `application/vnd.openxmlformats-officedocument.wordprocessingml.document`.
+2. Set the bucket file-size limit to at least 8 MB and allow only `image/webp`, `application/pdf`, and `application/vnd.openxmlformats-officedocument.wordprocessingml.document`. Company logos are normalized to WebP before storage.
 3. Configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the server's environment. Use a newly generated, server-only service-role secret; never put it in `public/`, a browser variable, or committed files. `SUPABASE_CANDIDATE_BUCKET` is optional and defaults to `candidate-private`.
 4. Configure a reachable ClamAV `clamd` TCP service using `CLAMAV_HOST` and optional `CLAMAV_PORT` (default `3310`). Keep the scanner on a private network accessible only to the API. Production uploads fail closed if the scanner is missing or unavailable; detected files are rejected before storage. Photos are decoded, normalized and resized by the API. PDF/DOCX uploads are limited to 8 MB; DOCX archives are checked for unsafe paths and bounded expansion, while resume text extraction runs in a worker thread with a 15-second deadline, 128 MB old-generation heap limit, and at most two concurrent parses per API process. New files are recorded as clean only after scanning succeeds. Existing files are marked pending during migration and cannot be shared until a background worker scans them successfully. The worker also keeps at most 20 resume versions, backfills content hashes for existing versions for duplicate detection, expires unattached application-document uploads after 30 days, and retries object deletion through a durable cleanup queue. Files attached to submitted applications are retained until the application/account is deleted. Re-uploading identical resume bytes reuses the existing version and makes it current. Removing a current resume unlinks it from the profile but preserves its history; candidates can separately delete older versions. The API issues signed links on demand; links expire after five minutes and are not cached by the API. Scanned PDFs without selectable text need OCR and are rejected.
+
+Company verification documents remain private and are available to authorized
+platform reviewers through short-lived signed links after a clean scan.
+Company logos also remain in the private bucket; a public company logo endpoint
+serves only clean logos for organizations already visible in the public company
+directory. The endpoint is throttled and uses ETags so shared caches can avoid
+re-downloading unchanged logos. Replacing or removing a logo queues the old
+object for cleanup.
 
 The candidate profile response can include section-based resume suggestions for skills, experience, and education. These heuristics only prefill the candidate's editable form; nothing changes on the server until the candidate reviews and saves. They are not AI-generated and may miss or misread resume content.
 

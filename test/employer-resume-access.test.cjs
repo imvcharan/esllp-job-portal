@@ -41,6 +41,12 @@ function createService({
     record: async (event) => audits.push(event),
   };
   service.dataSource = {
+    getRepository: () => ({
+      findOne: async () => ({
+        id: 17,
+        contentSha256: "resume-sha",
+      }),
+    }),
     transaction: async (callback) =>
       callback({
         getRepository: () => ({
@@ -73,6 +79,25 @@ test("resume unlock rechecks candidate consent before consuming a credit", async
     false,
   );
   assert.equal(audits.length, 0);
+});
+
+test("resume signing happens only after unlock validation succeeds", async () => {
+  const events = [];
+  const { service } = createService();
+  service.fileStorage.createSignedUrl = async () => {
+    events.push("signed");
+    return "signed";
+  };
+  const originalTransaction = service.dataSource.transaction;
+  service.dataSource.transaction = async (callback) => {
+    const result = await originalTransaction(callback);
+    events.push("validated");
+    return result;
+  };
+
+  await service.unlockCandidateResume({ id: 8 }, 42);
+
+  assert.deepEqual(events, ["validated", "signed"]);
 });
 
 test("resume unlock consumes one credit and records the access audit", async () => {

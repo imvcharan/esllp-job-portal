@@ -47,3 +47,31 @@ test("candidate Boolean search rejects malformed expressions", () => {
   }
   assert.equal(compileCandidateSearchQuery("   "), null);
 });
+
+test("candidate Boolean search rejects unmatched quotes", () => {
+  assert.throws(
+    () => compileCandidateSearchQuery('Python AND "data engineer'),
+    /Close each quoted search phrase/,
+  );
+});
+
+test("candidate Boolean search supports escaped quotes", () => {
+  const compiled = compileCandidateSearchQuery(
+    'Python AND "data \\"engineer\\""',
+  );
+  assert.ok(compiled);
+  assert.deepEqual(Object.values(compiled.parameters), [
+    "%Python%",
+    '%data "engineer"%',
+  ]);
+});
+
+test("candidate Boolean search rejects excessive nesting", () => {
+  assert.throws(
+    () =>
+      compileCandidateSearchQuery(
+        `${"(".repeat(11)}Python${")".repeat(11)}`,
+      ),
+    /nested more than 10/,
+  );
+});

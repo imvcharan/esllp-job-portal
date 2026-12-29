@@ -22,7 +22,7 @@ import { User } from "../users/user.entity";
 )
 @Check(
   "employer_interviews_status_check",
-  `"status" IN ('scheduled', 'cancelled', 'completed')`,
+  `"status" IN ('scheduled', 'cancelled', 'completed', 'candidate_no_show', 'employer_no_show')`,
 )
 export class EmployerInterview {
   @PrimaryGeneratedColumn()
@@ -87,8 +87,13 @@ export class EmployerInterview {
   @Column({ type: "text", nullable: true })
   notes!: string | null;
 
-  @Column({ type: "varchar", length: 20, default: "scheduled" })
-  status!: "scheduled" | "cancelled" | "completed";
+  @Column({ type: "varchar", length: 24, default: "scheduled" })
+  status!:
+    | "scheduled"
+    | "cancelled"
+    | "completed"
+    | "candidate_no_show"
+    | "employer_no_show";
 
   @Column({
     name: "candidate_response",
@@ -103,6 +108,9 @@ export class EmployerInterview {
 
   @Column({ name: "candidate_response_at", type: "timestamptz", nullable: true })
   candidateResponseAt!: Date | null;
+
+  @Column({ name: "feedback_due_at", type: "timestamptz", nullable: true })
+  feedbackDueAt!: Date | null;
 
   @Column({ name: "calendar_event_id", type: "varchar", length: 255, nullable: true })
   calendarEventId!: string | null;

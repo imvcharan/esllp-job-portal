@@ -25,4 +25,14 @@ export class PaymentInvoice {
   @Column({ name: "tax_amount_paise", type: "integer", default: 0 }) taxAmountPaise!: number;
   @Column({ name: "total_amount_paise", type: "integer" }) totalAmountPaise!: number;
   @Column({ name: "generated_at", type: "timestamptz", default: () => "CURRENT_TIMESTAMP" }) generatedAt!: Date;
+  @Column({ name: "provider_invoice_id", type: "varchar", length: 100, nullable: true })
+  providerInvoiceId!: string | null;
+  @Column({ name: "provider_short_url", type: "text", nullable: true })
+  providerShortUrl!: string | null;
+  @Column({ name: "provider_invoice_status", type: "varchar", length: 30, nullable: true })
+  providerInvoiceStatus!: string | null;
+  @Column({ name: "provider_issued_at", type: "timestamptz", nullable: true })
+  providerIssuedAt!: Date | null;
+  @Column({ name: "provider_url_expires_at", type: "timestamptz", nullable: true })
+  providerUrlExpiresAt!: Date | null;
 }

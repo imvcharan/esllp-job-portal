@@ -825,6 +825,11 @@ export class CandidateApplicationsService {
             `An application cannot move from ${application.status} to ${status}.`,
           );
         }
+        if (status === "rejected" && !note?.trim()) {
+          throw new BadRequestException(
+            "Provide a rejection reason before rejecting this application.",
+          );
+        }
         const previousStatus = application.status;
         application.status = status;
         await applications.save(application);
@@ -1034,6 +1039,16 @@ export class CandidateApplicationsService {
       skip: (page - 1) * limit,
       take: limit,
     });
+    if (messages.length) {
+      await this.messagesRepository
+        .createQueryBuilder()
+        .update(CandidateApplicationMessage)
+        .set({ candidateReadAt: new Date() })
+        .where("applicationId = :applicationId", { applicationId })
+        .andWhere("senderUserId != :userId", { userId: user.id })
+        .andWhere("candidateReadAt IS NULL")
+        .execute();
+    }
     const maxPage = Math.min(
       Math.max(1, Math.ceil(total / limit)),
       Math.floor(10_000 / limit) + 1,
@@ -1045,6 +1060,7 @@ export class CandidateApplicationsService {
         senderUserId: message.senderUserId,
         senderName: message.sender.displayName,
         createdAt: message.createdAt,
+        readAt: message.candidateReadAt,
       })),
       total,
       page,

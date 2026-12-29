@@ -197,6 +197,40 @@ test("employer status updates use configured stage transitions and labels", asyn
         return setup.repositories.get(entity);
       },
     });
+
+    test("rejecting an application requires a reason", async () => {
+      const application = {
+        id: 32,
+        userId: 2,
+        jobId: 7,
+        status: "in_review",
+      };
+      const stages = [
+        { key: "in_review", label: "In review", transitions: ["rejected"] },
+        { key: "rejected", label: "Rejected", transitions: [] },
+      ];
+      const setup = createService({ application, applicationStages: stages });
+      const queryBuilder = {
+        innerJoinAndSelect() { return this; },
+        where() { return this; },
+        andWhere() { return this; },
+        setLock() { return this; },
+        getOne: async () => application,
+      };
+      setup.service.dataSource.transaction = async (callback) =>
+        callback({
+          getRepository(entity) {
+            if (entity === CandidateApplication)
+              return { createQueryBuilder: () => queryBuilder };
+            throw new Error("Unexpected repository");
+          },
+        });
+
+      await assert.rejects(
+        setup.service.updateStatus({ id: 2 }, 32, "rejected", undefined),
+        /Provide a rejection reason/,
+      );
+    });
   setup.service.profilesRepository = {
     findOneBy: async () => ({ applicationEmailUpdates: false }),
   };

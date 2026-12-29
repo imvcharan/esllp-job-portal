@@ -41,6 +41,12 @@ export class CandidateApplicationMessage {
   @Column({ name: "idempotency_key", type: "uuid", nullable: true })
   idempotencyKey!: string | null;
 
+  @Column({ name: "employer_read_at", type: "timestamptz", nullable: true })
+  employerReadAt!: Date | null;
+
+  @Column({ name: "candidate_read_at", type: "timestamptz", nullable: true })
+  candidateReadAt!: Date | null;
+
   @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt!: Date;
 }

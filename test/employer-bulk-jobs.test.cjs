@@ -82,6 +82,7 @@ test("bulk job creation saves private tenant-owned drafts and audits each row tr
   const service = Object.create(EmployersService.prototype);
   const savedJobs = [];
   const auditEvents = [];
+  const revisions = [];
   const transactionManager = {};
   const context = {
     organization: { id: 12, name: "Example Corp" },
@@ -99,7 +100,10 @@ test("bulk job creation saves private tenant-owned drafts and audits each row tr
   service.getContext = async () => context;
   service.requireRole = () => {};
   service.platformConfiguration = { assertTaxonomyValue: async () => {} };
-  service.jobsService = { syncSearchIndex: async () => {} };
+  service.jobsService = {
+    syncSearchIndex: async () => {},
+    recordJobRevision: async (...args) => revisions.push(args),
+  };
   service.dataSource = {
     transaction: async (callback) => callback(transactionManager),
   };
@@ -172,6 +176,10 @@ test("bulk job creation saves private tenant-owned drafts and audits each row tr
   assert.ok(
     auditEvents.every(({ event }) => event.details.source === "bulk_import"),
   );
+  assert.equal(revisions.length, 2);
+  assert.ok(revisions.every(([manager, , actorId, action]) =>
+    manager === transactionManager && actorId === 7 && action === "created"
+  ));
 });
 
 test("bulk job creation rejects invalid salary ranges before saving that row", async () => {

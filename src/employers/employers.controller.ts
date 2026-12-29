@@ -13,15 +13,24 @@ import {
   Post,
   Put,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
+import { FileInterceptor } from "@nestjs/platform-express";
+import sharp from "sharp";
 import { CurrentUser } from "../auth/current-user.decorator";
 import { AuthenticatedUser } from "../auth/auth.types";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import { UserRole } from "../users/user.entity";
+import { CandidateFileScanService } from "../users/candidate-file-scan.service";
+import {
+  candidateDocumentMaximumBytes,
+  validateCandidateDocument,
+} from "../users/candidate-document-validation";
 import {
   BulkCreateEmployerJobsDto,
   BulkValidateEmployerJobsDto,
@@ -75,7 +84,10 @@ function optionalOrganizationId(value?: string): number | undefined {
 @UseGuards(JwtAuthGuard, RolesGuard, EmployerApprovalGuard)
 @Roles(UserRole.EMPLOYER)
 export class EmployersController {
-  constructor(private readonly employersService: EmployersService) {}
+  constructor(
+    private readonly employersService: EmployersService,
+    private readonly fileScan: CandidateFileScanService,
+  ) {}
 
   @Get("organizations")
   @Header("Cache-Control", "private, no-store")
@@ -123,7 +135,71 @@ export class EmployersController {
     );
   }
 
+  @Post("company/logo")
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @UseInterceptors(
+    FileInterceptor("file", {
+      limits: { fileSize: 4 * 1024 * 1024 },
+      fileFilter: (_request, file, callback) => {
+        if (
+          !["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)
+        ) {
+          callback(
+            new BadRequestException(
+              "Choose a JPEG, PNG, or WebP company logo.",
+            ),
+            false,
+          );
+          return;
+        }
+        callback(null, true);
+      },
+    }),
+  )
+  async uploadCompanyLogo(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file?: Express.Multer.File,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    if (!file)
+      throw new BadRequestException("Choose a company logo to upload.");
+    let image: Buffer;
+    try {
+      image = await sharp(file.buffer, {
+        failOn: "error",
+        limitInputPixels: 20_000_000,
+      })
+        .rotate()
+        .resize(640, 360, { fit: "inside", withoutEnlargement: true })
+        .webp({ quality: 85 })
+        .toBuffer();
+    } catch (error) {
+      throw new BadRequestException(
+        "The logo could not be decoded. Choose a valid JPEG, PNG, or WebP image.",
+        { cause: error },
+      );
+    }
+    await this.fileScan.scan(image);
+    return this.employersService.uploadCompanyLogo(
+      user,
+      image,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Delete("company/logo")
+  removeCompanyLogo(
+    @CurrentUser() user: AuthenticatedUser,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.removeCompanyLogo(
+      user,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
   @Post("company/verification")
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   requestCompanyVerification(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: RequestCompanyVerificationDto,
@@ -131,7 +207,52 @@ export class EmployersController {
   ) {
     return this.employersService.requestCompanyVerification(
       user,
-      dto.details,
+      dto,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Post("company/verification/documents")
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @UseInterceptors(
+    FileInterceptor("file", {
+      limits: { fileSize: candidateDocumentMaximumBytes },
+    }),
+  )
+  async uploadCompanyVerificationDocument(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file?: Express.Multer.File,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    if (!file)
+      throw new BadRequestException(
+        "Choose a PDF or DOCX company verification document.",
+      );
+    const document = validateCandidateDocument(
+      file.buffer,
+      file.mimetype,
+      file.originalname,
+    );
+    await this.fileScan.scan(file.buffer);
+    return this.employersService.uploadCompanyVerificationDocument(
+      user,
+      file.buffer,
+      file.originalname,
+      document.mimeType,
+      document.extension,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Delete("company/verification/documents/:documentId")
+  removeCompanyVerificationDocument(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("documentId", ParseIntPipe) documentId: number,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.removeCompanyVerificationDocument(
+      user,
+      documentId,
       optionalOrganizationId(organizationId),
     );
   }
@@ -190,6 +311,7 @@ export class EmployersController {
       user,
       dto.jobs,
       optionalOrganizationId(organizationId),
+      dto.batchKey,
     );
   }
 
@@ -202,6 +324,19 @@ export class EmployersController {
     return this.employersService.validateBulkJobs(
       user,
       dto.jobs,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Get("jobs/:jobId/revisions")
+  jobRevisions(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("jobId", ParseIntPipe) jobId: number,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.listJobRevisions(
+      user,
+      jobId,
       optionalOrganizationId(organizationId),
     );
   }
@@ -364,7 +499,23 @@ export class EmployersController {
 
   @Post("candidates/:candidateId/resume")
   @Header("Cache-Control", "private, no-store")
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   unlockCandidateResume(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("candidateId", ParseIntPipe) candidateId: number,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.unlockCandidateResume(
+      user,
+      candidateId,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Get("candidates/:candidateId/resume")
+  @Header("Cache-Control", "private, no-store")
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  downloadCandidateResume(
     @CurrentUser() user: AuthenticatedUser,
     @Param("candidateId", ParseIntPipe) candidateId: number,
     @Headers("x-organization-id") organizationId?: string,
@@ -511,6 +662,7 @@ export class EmployersController {
     @Param("applicationId", ParseIntPipe) applicationId: number,
     @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query("limit", new DefaultValuePipe(25), ParseIntPipe) limit = 25,
+    @Query("beforeId", new DefaultValuePipe(0), ParseIntPipe) beforeId = 0,
     @Headers("x-organization-id") organizationId?: string,
   ) {
     return this.employersService.listApplicationMessages(
@@ -518,6 +670,7 @@ export class EmployersController {
       applicationId,
       page,
       limit,
+      beforeId,
       optionalOrganizationId(organizationId),
     );
   }
@@ -548,6 +701,80 @@ export class EmployersController {
       user,
       applicationId,
       dto,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Patch("applications/:applicationId/notes/:noteId")
+  updateApplicationNote(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("applicationId", ParseIntPipe) applicationId: number,
+    @Param("noteId", ParseIntPipe) noteId: number,
+    @Body() dto: CreateEmployerNoteDto,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.updateApplicationNote(
+      user,
+      applicationId,
+      noteId,
+      dto,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Delete("applications/:applicationId/notes/:noteId")
+  deleteApplicationNote(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("applicationId", ParseIntPipe) applicationId: number,
+    @Param("noteId", ParseIntPipe) noteId: number,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.deleteApplicationNote(
+      user,
+      applicationId,
+      noteId,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Get("applications/:applicationId/activity")
+  applicationActivity(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("applicationId", ParseIntPipe) applicationId: number,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.applicationActivity(
+      user,
+      applicationId,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Get("application-tags")
+  applicationTagCatalog(
+    @CurrentUser() user: AuthenticatedUser,
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    return this.employersService.applicationTagCatalog(
+      user,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Patch("application-tags/:tagId")
+  updateApplicationTagCatalogColor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("tagId", ParseIntPipe) tagId: number,
+    @Body() dto: { color: string },
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    const color = dto.color?.trim();
+    if (!/^#[0-9a-f]{6}$/i.test(color ?? ""))
+      throw new BadRequestException("Choose a valid six-digit hex tag color.");
+    return this.employersService.updateApplicationTagCatalogColor(
+      user,
+      tagId,
+      color!,
       optionalOrganizationId(organizationId),
     );
   }
@@ -649,6 +876,25 @@ export class EmployersController {
     return this.employersService.completeInterview(
       user,
       interviewId,
+      optionalOrganizationId(organizationId),
+    );
+  }
+
+  @Post("interviews/:interviewId/no-show")
+  markInterviewNoShow(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("interviewId", ParseIntPipe) interviewId: number,
+    @Body() dto: { outcome: "candidate_no_show" | "employer_no_show" },
+    @Headers("x-organization-id") organizationId?: string,
+  ) {
+    if (
+      !["candidate_no_show", "employer_no_show"].includes(dto.outcome)
+    )
+      throw new BadRequestException("Choose a valid no-show outcome.");
+    return this.employersService.markInterviewNoShow(
+      user,
+      interviewId,
+      dto.outcome,
       optionalOrganizationId(organizationId),
     );
   }

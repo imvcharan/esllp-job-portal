@@ -493,16 +493,18 @@ test("saved-search alerts are independent of unrelated profile matching", async 
     createdAt: new Date("2026-01-01T00:00:00Z"),
     company: "Example",
     location: "Bengaluru",
-  });
+  }, 2);
 
   assert.deepEqual(result, { queued: 1, failed: 0 });
   assert.equal(emails.length, 1);
   assert.equal(emails[0][5].savedSearchNames, " (Remote React jobs)");
+  assert.equal(emails[0][3], `job-alert:${job.id}:8:generation-2`);
 });
 
 test("profile job alerts use preferred locations and overlapping salary ranges", async () => {
   const { service, job } = createService();
   const emails = [];
+  const createdAt = new Date("2026-01-01T00:00:00Z");
   service.profilesRepository = {
     findBy: async () => [
       {
@@ -537,11 +539,15 @@ test("profile job alerts use preferred locations and overlapping salary ranges",
     salaryMax: 100_000,
     salaryCurrency: "INR",
     salaryPeriod: "year",
-    createdAt: new Date("2026-01-01T00:00:00Z"),
+    createdAt,
   });
 
   assert.deepEqual(result, { queued: 1, failed: 0 });
   assert.equal(emails.length, 1);
+  assert.equal(
+    emails[0][3],
+    `job-alert:${job.id}:8:${createdAt.toISOString()}`,
+  );
 });
 
 test("profile job alerts match skills and retain jobs with undisclosed salary", async () => {

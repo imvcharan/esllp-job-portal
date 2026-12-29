@@ -70,6 +70,9 @@ export class EmployerOrganization {
   @Column({ name: "logo_url", type: "varchar", length: 1000, nullable: true })
   logoUrl!: string | null;
 
+  @Column({ name: "logo_storage_path", type: "text", nullable: true })
+  logoStoragePath!: string | null;
+
   @Column({
     name: "verification_status",
     type: "varchar",
@@ -80,6 +83,38 @@ export class EmployerOrganization {
 
   @Column({ name: "verification_details", type: "text", nullable: true })
   verificationDetails!: string | null;
+
+  @Column({
+    name: "verification_legal_name",
+    type: "varchar",
+    length: 180,
+    nullable: true,
+  })
+  verificationLegalName!: string | null;
+
+  @Column({
+    name: "verification_registration_number",
+    type: "varchar",
+    length: 100,
+    nullable: true,
+  })
+  verificationRegistrationNumber!: string | null;
+
+  @Column({
+    name: "verification_jurisdiction",
+    type: "varchar",
+    length: 100,
+    nullable: true,
+  })
+  verificationJurisdiction!: string | null;
+
+  @Column({
+    name: "verification_evidence_url",
+    type: "varchar",
+    length: 500,
+    nullable: true,
+  })
+  verificationEvidenceUrl!: string | null;
 
   @Column({ name: "verification_note", type: "text", nullable: true })
   verificationNote!: string | null;
@@ -145,6 +180,20 @@ export class EmployerOrganization {
     currency: string;
     razorpayPlanId: string;
   } | null;
+
+  @Column({
+    name: "subscription_reconciled_at",
+    type: "timestamptz",
+    nullable: true,
+  })
+  subscriptionReconciledAt!: Date | null;
+
+  @Column({
+    name: "subscription_reconciliation_failed_at",
+    type: "timestamptz",
+    nullable: true,
+  })
+  subscriptionReconciliationFailedAt!: Date | null;
 
   @Column({ name: "past_due_started_at", type: "timestamptz", nullable: true })
   pastDueStartedAt!: Date | null;

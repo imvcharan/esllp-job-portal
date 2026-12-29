@@ -8,12 +8,16 @@ import {
   Param,
   ParseIntPipe,
   Query,
+  Req,
   Res,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import { Response } from "express";
+import { Request, Response } from "express";
+import { Throttle } from "@nestjs/throttler";
+import { createHash } from "node:crypto";
 import { EmployerOrganization } from "./organization.entity";
 import { PublicCompanyDirectoryService } from "../jobs/public-company-directory.service";
+import { CandidateFileStorageService } from "../users/candidate-file-storage.service";
 
 const escapeHtml = (value: string): string =>
   value.replace(/[&<>"']/g, (character) => {
@@ -52,9 +56,7 @@ const publicOrigin = (): string => {
 
 @Controller("companies")
 export class PublicCompanyPagesController {
-  constructor(
-    private readonly directory: PublicCompanyDirectoryService,
-  ) {}
+  constructor(private readonly directory: PublicCompanyDirectoryService) {}
 
   @Get()
   async directoryPage(
@@ -72,16 +74,20 @@ export class PublicCompanyPagesController {
     const canonical = `${origin}/companies${page > 1 ? `?page=${page}` : ""}`;
     const cards = result.items.length
       ? result.items
-          .map(
-            (company) =>
-              `<a class="public-card" href="/companies/${encodeURIComponent(company.slug)}"><span class="public-company-mark" aria-hidden="true">${escapeHtml(company.name.trim().charAt(0) || "?")}</span><h2>${escapeHtml(company.name)}</h2>${company.verificationStatus === "verified" ? '<span class="public-badge">Company verified</span>' : ""}<p class="public-muted">${escapeHtml(company.industry || "Hiring team")}</p><p>${company.openJobCount} current role${company.openJobCount === 1 ? "" : "s"}</p></a>`,
-          )
+          .map((company) => {
+            const safeLogo = this.safeCompanyLogoUrl(
+              company.logoUrl,
+              company.id,
+            );
+            return `<a class="public-card" href="/companies/${encodeURIComponent(company.slug)}">${safeLogo ? `<img class="public-company-logo" src="${escapeHtml(safeLogo)}" alt="${escapeHtml(company.name)} logo" referrerpolicy="no-referrer" loading="lazy">` : `<span class="public-company-mark" aria-hidden="true">${escapeHtml(company.name.trim().charAt(0) || "?")}</span>`}<h2>${escapeHtml(company.name)}</h2>${company.verificationStatus === "verified" ? '<span class="public-badge">Company verified</span>' : ""}<p class="public-muted">${escapeHtml(company.industry || "Hiring team")}</p><p>${company.openJobCount} current role${company.openJobCount === 1 ? "" : "s"}</p></a>`;
+          })
           .join("")
       : '<p class="public-muted">There are no approved hiring companies with current published roles yet.</p>';
     const pagination = this.pagination(
       page,
       pageCount,
-      (targetPage) => `/companies${targetPage > 1 ? `?page=${targetPage}` : ""}`,
+      (targetPage) =>
+        `/companies${targetPage > 1 ? `?page=${targetPage}` : ""}`,
     );
 
     response
@@ -138,7 +144,10 @@ export class PublicCompanyPagesController {
       organization.description?.trim() ||
       `Explore current job openings at ${organization.name}.`;
     const safeWebsite = this.safeExternalUrl(organization.website);
-    const safeLogo = this.safeExternalUrl(organization.logoUrl);
+    const safeLogo = this.safeCompanyLogoUrl(
+      organization.logoUrl,
+      organization.id,
+    );
     const structuredData = JSON.stringify({
       "@context": "https://schema.org",
       "@type": "Organization",
@@ -200,16 +209,65 @@ export class PublicCompanyPagesController {
     }
   }
 
+  private safeCompanyLogoUrl(
+    value: string | null,
+    organizationId: number,
+  ): string | null {
+    const internalUrl = `/api/public-companies/${organizationId}/logo`;
+    if (value === internalUrl) return internalUrl;
+    return this.safeExternalUrl(value);
+  }
+
   private assertPositivePage(page: number): void {
     if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000) {
-      throw new BadRequestException("Page must be a positive supported integer.");
+      throw new BadRequestException(
+        "Page must be a positive supported integer.",
+      );
     }
   }
 }
 
 @Controller("public-companies")
 export class PublicCompaniesApiController {
-  constructor(private readonly directory: PublicCompanyDirectoryService) {}
+  constructor(
+    private readonly directory: PublicCompanyDirectoryService,
+    private readonly fileStorage: CandidateFileStorageService,
+  ) {}
+
+  @Get(":id/logo")
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
+  async logo(
+    @Param("id", ParseIntPipe) id: number,
+    @Req() request: Request,
+    @Res() response: Response,
+  ) {
+    const organization = await this.directory.findById(id);
+    if (!organization?.logoStoragePath)
+      throw new NotFoundException("This company logo was not found.");
+    if (
+      (await this.fileStorage.scanStatus(organization.logoStoragePath)) !==
+      "clean"
+    ) {
+      throw new ServiceUnavailableException(
+        "This company logo is unavailable until its security scan is complete.",
+      );
+    }
+    const etag = `"${createHash("sha256")
+      .update(organization.logoStoragePath)
+      .digest("hex")}"`;
+    response
+      .set("ETag", etag)
+      .set("Cache-Control", "public, max-age=300, stale-while-revalidate=600")
+      .set("X-Content-Type-Options", "nosniff");
+    if (request.get("If-None-Match") === etag) {
+      response.status(304).end();
+      return;
+    }
+    const image = await this.fileStorage.downloadForScan(
+      organization.logoStoragePath,
+    );
+    response.type("image/webp").send(image);
+  }
 
   @Get()
   @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=120")
@@ -224,8 +282,22 @@ export class PublicCompaniesApiController {
       !Number.isSafeInteger(limit) ||
       limit < 1
     ) {
-      throw new BadRequestException("Page and limit must be positive integers.");
+      throw new BadRequestException(
+        "Page and limit must be positive integers.",
+      );
     }
     return this.directory.list(page, limit);
+  }
+
+  @Get("matches")
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=120")
+  async matches(@Query("name") name = "", @Query("website") website = "") {
+    if (name.length > 160 || website.length > 500) {
+      throw new BadRequestException(
+        "Company name or website is longer than supported.",
+      );
+    }
+    return this.directory.potentialMatches(name.trim(), website.trim());
   }
 }

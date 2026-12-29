@@ -112,5 +112,16 @@ test("hiring report attributes interview and hire conversion by source and campa
     "2026-01-31",
     null,
     21,
+    [
+      "submitted",
+      "phone_screen",
+      "interview",
+      "rejected",
+      "offer_accepted",
+      "offer_declined",
+      "hired",
+      "withdrawn",
+      "withdrawal_requested",
+    ],
   ]);
 });

@@ -23,11 +23,15 @@ import { EmployerOrganization } from "../employers/organization.entity";
 import { PaymentsModule } from "../payments/payments.module";
 import { FeaturedJobPlacement } from "../employers/featured-job-placement.entity";
 import { PublicCompanyDirectoryService } from "./public-company-directory.service";
+import { JobRevision } from "./job-revision.entity";
+import { UserNotification } from "../employers/user-notification.entity";
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([
       Job,
+      JobRevision,
+      UserNotification,
       User,
       CandidateProfile,
       EmployerOrganizationMember,

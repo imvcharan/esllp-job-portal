@@ -56,4 +56,7 @@ export class EmployerInterviewFeedback {
 
   @UpdateDateColumn({ name: "updated_at", type: "timestamptz" })
   updatedAt!: Date;
+
+  @Column({ name: "revision", type: "integer", default: 1 })
+  revision!: number;
 }

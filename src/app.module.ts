@@ -123,9 +123,24 @@ import { EmployerCommercialOrder } from "./payments/employer-commercial-order.en
 import { EmployerCommercialRequest } from "./employers/commercial-request.entity";
 import { EmployerCommercialProductsAndRequests1729000000074 } from "./database/migrations/1729000000074-EmployerCommercialProductsAndRequests";
 import { CommercialRefundSource1729000000075 } from "./database/migrations/1729000000075-CommercialRefundSource";
+import { CompanyVerificationAndBranding1729000000076 } from "./database/migrations/1729000000076-CompanyVerificationAndBranding";
 import { JobSeoPublicationDates1729000000077 } from "./database/migrations/1729000000077-JobSeoPublicationDates";
 import { BackfillContentEntryRevisions1729000000078 } from "./database/migrations/1729000000078-BackfillContentEntryRevisions";
 import { CandidateProfileOptimisticVersion1729000000079 } from "./database/migrations/1729000000079-CandidateProfileOptimisticVersion";
+import { JobRevision } from "./jobs/job-revision.entity";
+import { JobLifecycleHistory1729000000080 } from "./database/migrations/1729000000080-JobLifecycleHistory";
+import { JobAlertPublicationGenerations1729000000081 } from "./database/migrations/1729000000081-JobAlertPublicationGenerations";
+import { EmployerEntitlementReconciliation1729000000082 } from "./database/migrations/1729000000082-EmployerEntitlementReconciliation";
+import { SubscriptionReconciliationFailures1729000000083 } from "./database/migrations/1729000000083-SubscriptionReconciliationFailures";
+import { ApplicationMessageReadState1729000000084 } from "./database/migrations/1729000000084-ApplicationMessageReadState";
+import { ApplicationTagCatalog1729000000085 } from "./database/migrations/1729000000085-ApplicationTagCatalog";
+import { ApplicationNoteTagHistory1729000000086 } from "./database/migrations/1729000000086-ApplicationNoteTagHistory";
+import { ApplicantFilterViews1729000000087 } from "./database/migrations/1729000000087-ApplicantFilterViews";
+import { InterviewNoShowStates1729000000088 } from "./database/migrations/1729000000088-InterviewNoShowStates";
+import { InterviewFeedbackLifecycle1729000000089 } from "./database/migrations/1729000000089-InterviewFeedbackLifecycle";
+import { BulkImportAndInvoiceMetadata1729000000090 } from "./database/migrations/1729000000090-BulkImportAndInvoiceMetadata";
+import { EmployerCompanyVerificationRequest } from "./employers/company-verification-request.entity";
+import { EmployerCompanyVerificationDocument } from "./employers/company-verification-document.entity";
 import { FeaturedJobPlacement } from "./employers/featured-job-placement.entity";
 import { EmployerBillingProfile1729000000061 } from "./database/migrations/1729000000061-EmployerBillingProfile";
 import { CandidateProfilePreferencesAndScanState1729000000062 } from "./database/migrations/1729000000062-CandidateProfilePreferencesAndScanState";
@@ -153,6 +168,7 @@ import { appProcessRole } from "./infrastructure/process-role";
       ...getDatabaseConfig(),
       entities: [
         Job,
+        JobRevision,
         User,
         RefreshSession,
         AuditLog,
@@ -165,6 +181,8 @@ import { appProcessRole } from "./infrastructure/process-role";
         CandidateApplicationMessage,
         EmployerOrganization,
         EmployerOrganizationMember,
+        EmployerCompanyVerificationRequest,
+        EmployerCompanyVerificationDocument,
         EmployerApplicationNote,
         EmployerApplicationTag,
         EmployerInterview,
@@ -278,9 +296,21 @@ import { appProcessRole } from "./infrastructure/process-role";
         ConfigurableAdminRolePermissions1729000000073,
         EmployerCommercialProductsAndRequests1729000000074,
         CommercialRefundSource1729000000075,
+        CompanyVerificationAndBranding1729000000076,
         JobSeoPublicationDates1729000000077,
         BackfillContentEntryRevisions1729000000078,
         CandidateProfileOptimisticVersion1729000000079,
+        JobLifecycleHistory1729000000080,
+        JobAlertPublicationGenerations1729000000081,
+        EmployerEntitlementReconciliation1729000000082,
+        SubscriptionReconciliationFailures1729000000083,
+        ApplicationMessageReadState1729000000084,
+        ApplicationTagCatalog1729000000085,
+        ApplicationNoteTagHistory1729000000086,
+        ApplicantFilterViews1729000000087,
+        InterviewNoShowStates1729000000088,
+        InterviewFeedbackLifecycle1729000000089,
+        BulkImportAndInvoiceMetadata1729000000090,
       ],
       migrationsRun: appProcessRole() !== "worker",
       synchronize: false,

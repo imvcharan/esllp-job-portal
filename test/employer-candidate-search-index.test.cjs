@@ -27,6 +27,12 @@ class QueryBuilder {
   addOrderBy(...args) {
     return this.record("addOrderBy", args);
   }
+  addSelect(...args) {
+    return this.record("addSelect", args);
+  }
+  setParameters(...args) {
+    return this.record("setParameters", args);
+  }
   skip(...args) {
     return this.record("skip", args);
   }
@@ -89,6 +95,7 @@ test("candidate index IDs are rechecked against recruiter visibility in PostgreS
   ));
   assert.equal(result.items[0].resumeAccessAvailable, false);
   assert.equal(result.items[0].resumeScanStatus, "pending");
+  assert.equal(result.searchIndexFallback, false);
   assert.ok(
     builder.calls.some(
       ([method, expression, parameters]) =>
@@ -107,10 +114,9 @@ test("candidate index IDs are rechecked against recruiter visibility in PostgreS
   );
   assert.ok(
     builder.calls.some(
-      ([method, expression, parameters]) =>
-        method === "andWhere" &&
-        expression === "profile.userId IN (:...candidateSearchIds)" &&
-        parameters.candidateSearchIds[0] === 42,
+      ([method, expression]) =>
+        method === "addSelect" &&
+        expression.includes("profile.userId IN (:...candidateSearchIds)"),
     ),
   );
 });

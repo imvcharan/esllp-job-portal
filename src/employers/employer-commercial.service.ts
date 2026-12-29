@@ -12,7 +12,11 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { DataSource, In, Repository } from "typeorm";
 import { AuditService } from "../audit/audit.service";
 import { AuthenticatedUser } from "../auth/auth.types";
-import { currentJobDeadlineDate, jobPublicationError } from "../jobs/job.constants";
+import {
+  currentJobDeadlineDate,
+  jobDeadlineEndExclusive,
+  jobPublicationError,
+} from "../jobs/job.constants";
 import { JobsService } from "../jobs/jobs.service";
 import { EmployerCommercialOrder } from "../payments/employer-commercial-order.entity";
 import { EmployerCommercialProduct } from "../payments/employer-commercial-product.entity";
@@ -96,14 +100,76 @@ export class EmployerCommercialService {
     };
   }
 
-  async organizationOrders(user: AuthenticatedUser, organizationId?: number) {
+  async organizationOrders(
+    user: AuthenticatedUser,
+    organizationId?: number,
+    requestedPage = 1,
+  ) {
     const context = await this.context(user.id, organizationId);
-    const orders = await this.orders.find({
+    const page = Math.max(1, requestedPage);
+    const limit = 20;
+    const maxPage = Math.max(
+      1,
+      Math.ceil(
+        Number(
+          (
+            (await this.dataSource.query(
+              `SELECT COUNT(*)::text AS total
+               FROM employer_commercial_orders
+               WHERE organization_id = $1`,
+              [context.organization.id],
+            )) as Array<{ total: string }>
+          )[0]?.total ?? 0,
+        ) / limit,
+      ),
+    );
+    const safePage = Math.min(page, maxPage);
+    const [orders, total] = await this.orders.findAndCount({
       where: { organizationId: context.organization.id },
-      order: { createdAt: "DESC" },
-      take: 100,
+      order: { createdAt: "DESC", id: "DESC" },
+      skip: (safePage - 1) * limit,
+      take: limit,
     });
-    return orders.map((order) => this.publicOrder(order));
+    const paymentReferences = orders
+      .map((order) => order.razorpayPaymentId)
+      .filter((reference): reference is string => Boolean(reference));
+    const refundRows = paymentReferences.length
+      ? ((await this.dataSource.query(
+          `SELECT payment_reference AS "paymentReference",
+                  SUM(amount_paise)::bigint AS "refundedPaise"
+           FROM payment_refunds
+           WHERE payment_source = 'commercial'
+             AND payment_reference = ANY($1::varchar[])
+             AND status = 'processed'
+           GROUP BY payment_reference`,
+          [paymentReferences],
+        )) as Array<{ paymentReference: string; refundedPaise: string }>)
+      : [];
+    const refundsByPayment = new Map(
+      refundRows.map((row) => [
+        row.paymentReference,
+        Number(row.refundedPaise),
+      ]),
+    );
+    const items = orders.map((order) => {
+      const refundedPaise = order.razorpayPaymentId
+        ? (refundsByPayment.get(order.razorpayPaymentId) ?? 0)
+        : 0;
+      const refundState =
+        refundedPaise <= 0
+          ? "none"
+          : refundedPaise >= order.amountPaise
+            ? "fully_refunded"
+            : "partially_refunded";
+      return this.publicOrder(order, refundState, refundedPaise);
+    });
+    return {
+      items,
+      total,
+      page: safePage,
+      limit,
+      maxPage,
+    };
   }
 
   async actionRequiredOrders() {
@@ -266,6 +332,10 @@ export class EmployerCommercialService {
       throw new ConflictException(
         "A one-time posting purchase is available only for an approved job that is not yet active.",
       );
+    if (job.paidPostingOrderId)
+      throw new ConflictException(
+        "This job already has a paid posting entitlement. Publish it from your jobs page without another purchase.",
+      );
     const readinessError = jobPublicationError(job);
     if (readinessError) throw new BadRequestException(readinessError);
     if (
@@ -280,10 +350,18 @@ export class EmployerCommercialService {
       context.organization,
       this.razorpayConfiguration,
     );
-    const activeJobs = await this.jobs.countBy({
-      organizationId: context.organization.id,
-      isActive: true,
-    });
+    const activeJobs = await this.jobs
+      .createQueryBuilder("job")
+      .where("job.organizationId = :organizationId", {
+        organizationId: context.organization.id,
+      })
+      .andWhere("job.isActive = true")
+      .andWhere("job.paidPostingOrderId IS NULL")
+      .andWhere(
+        "(job.applicationDeadline IS NULL OR job.applicationDeadline >= :today)",
+        { today: currentJobDeadlineDate() },
+      )
+      .getCount();
     if (activeJobs < limits.activeJobs)
       throw new ConflictException(
         "Your current plan has an available job slot. Publish this approved job from your jobs page without an extra charge.",
@@ -330,6 +408,11 @@ export class EmployerCommercialService {
     )
       throw new BadRequestException(
         "Choose a future promotion window lasting between one and 30 days.",
+      );
+    const deadlineEnd = jobDeadlineEndExclusive(job.applicationDeadline);
+    if (deadlineEnd && endsAt > deadlineEnd)
+      throw new BadRequestException(
+        "The promotion must end by the job's application deadline.",
       );
     return this.createCheckout(
       user,
@@ -605,6 +688,64 @@ export class EmployerCommercialService {
       });
       if (!organization)
         throw new NotFoundException("Company workspace was not found.");
+      const lockedJob = await manager.getRepository(Job).findOne({
+        where: { id: fulfillment.jobId, organizationId: organization.id },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!lockedJob)
+        throw new NotFoundException("Job was not found in this company.");
+      if (productKey === "job-posting") {
+        if (
+          lockedJob.moderationStatus !== "approved" ||
+          lockedJob.isActive ||
+          lockedJob.paidPostingOrderId
+        )
+          throw new ConflictException(
+            "This job is no longer eligible for a one-time posting purchase.",
+          );
+        const limits = await employerPlanLimits(
+          organization,
+          this.razorpayConfiguration,
+        );
+        const planJobsUsed = await manager
+          .getRepository(Job)
+          .createQueryBuilder("job")
+          .where("job.organizationId = :organizationId", {
+            organizationId: organization.id,
+          })
+          .andWhere("job.isActive = true")
+          .andWhere("job.paidPostingOrderId IS NULL")
+          .andWhere(
+            "(job.applicationDeadline IS NULL OR job.applicationDeadline >= :today)",
+            { today: currentJobDeadlineDate() },
+          )
+          .getCount();
+        if (planJobsUsed < limits.activeJobs)
+          throw new ConflictException(
+            "An included plan job slot became available. Publish this approved job without another purchase.",
+          );
+      } else {
+        if (
+          !lockedJob.isActive ||
+          lockedJob.moderationStatus !== "approved" ||
+          (lockedJob.applicationDeadline &&
+            lockedJob.applicationDeadline < currentJobDeadlineDate())
+        )
+          throw new ConflictException(
+            "This job is no longer eligible for a featured placement.",
+          );
+        const deadlineEnd = jobDeadlineEndExclusive(
+          lockedJob.applicationDeadline,
+        );
+        if (
+          fulfillment.endsAt &&
+          deadlineEnd &&
+          fulfillment.endsAt > deadlineEnd
+        )
+          throw new ConflictException(
+            "The promotion window no longer fits the job's application deadline.",
+          );
+      }
       const orders = manager.getRepository(EmployerCommercialOrder);
       const existing = await orders
         .createQueryBuilder("order")
@@ -634,6 +775,46 @@ export class EmployerCommercialService {
       if (existing) {
         existing.status = "expired";
         await orders.save(existing);
+      }
+      if (
+        fulfillment.placementType &&
+        fulfillment.startsAt &&
+        fulfillment.endsAt
+      ) {
+        const overlapping = await manager.query(
+          `SELECT id
+           FROM (
+             SELECT placement.id
+             FROM featured_job_placements placement
+             WHERE placement.job_id = $1
+               AND placement.placement_type = $2
+               AND placement.status IN ('scheduled', 'active')
+               AND placement.starts_at < $4
+               AND placement.ends_at > $3
+             UNION ALL
+             SELECT pending.id
+             FROM employer_commercial_orders pending
+             WHERE pending.job_id = $1
+               AND pending.placement_type = $2
+               AND pending.payment_status = 'pending'
+               AND pending.status = 'open'
+               AND pending.expires_at > $5
+               AND pending.starts_at < $4
+               AND pending.ends_at > $3
+           ) placement_conflicts
+           LIMIT 1`,
+          [
+            fulfillment.jobId,
+            fulfillment.placementType,
+            fulfillment.startsAt,
+            fulfillment.endsAt,
+            now,
+          ],
+        );
+        if (overlapping.length)
+          throw new ConflictException(
+            "This placement window overlaps an existing or pending promotion. Choose another window.",
+          );
       }
       const expiresAt = new Date(now.getTime() + 30 * 60 * 1000);
       const receipt = `ec_${organization.id}_${randomBytes(8).toString("hex")}`;
@@ -899,7 +1080,11 @@ export class EmployerCommercialService {
     };
   }
 
-  private publicOrder(order: EmployerCommercialOrder) {
+  private publicOrder(
+    order: EmployerCommercialOrder,
+    refundState: "none" | "partially_refunded" | "fully_refunded" = "none",
+    refundedPaise = 0,
+  ) {
     return {
       id: order.id,
       productKey: order.productKey,
@@ -907,6 +1092,8 @@ export class EmployerCommercialService {
       amountInr: order.amountPaise / 100,
       currency: order.currency,
       paymentStatus: order.paymentStatus,
+      refundState,
+      refundedInr: refundedPaise / 100,
       status: order.status,
       fulfillmentNote: order.fulfillmentNote,
       jobId: order.jobId,

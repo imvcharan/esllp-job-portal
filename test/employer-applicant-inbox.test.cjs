@@ -30,6 +30,22 @@ function createApplicantsService() {
       calls.push(["leftJoinAndSelect", ...args]);
       return this;
     },
+    innerJoin(...args) {
+      calls.push(["innerJoin", ...args]);
+      return this;
+    },
+    select(...args) {
+      calls.push(["select", ...args]);
+      return this;
+    },
+    addSelect(...args) {
+      calls.push(["addSelect", ...args]);
+      return this;
+    },
+    groupBy(...args) {
+      calls.push(["groupBy", ...args]);
+      return this;
+    },
     where(...args) {
       calls.push(["where", ...args]);
       return this;
@@ -56,6 +72,9 @@ function createApplicantsService() {
     },
     async getManyAndCount() {
       return [[], 0];
+    },
+    async getRawMany() {
+      return [];
     },
   };
   const service = Object.create(EmployersService.prototype);
@@ -329,6 +348,19 @@ test("application messages are returned as bounded chronological pages", async (
         60,
       ];
     },
+    createQueryBuilder: () => ({
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            andWhere: () => ({
+              andWhere: () => ({
+                execute: async () => undefined,
+              }),
+            }),
+          }),
+        }),
+      }),
+    }),
   };
 
   const result = await service.listApplicationMessages(

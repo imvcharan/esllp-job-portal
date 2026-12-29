@@ -45,8 +45,14 @@ export class EmployerSavedSearch {
   @Column({ type: "varchar", length: 500 })
   query!: string;
 
+  @Column({ name: "view_type", type: "varchar", length: 30, default: "candidate" })
+  viewType!: "candidate" | "applicant";
+
   @Column({ name: "is_shared", type: "boolean", default: false })
   isShared!: boolean;
+
+  @Column({ type: "jsonb", default: () => "'{}'::jsonb" })
+  filters!: Record<string, string | number | null>;
 
   @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt!: Date;

@@ -425,7 +425,10 @@ export class AdminUsersService {
     const { saved, previousRole } =
       await this.usersRepository.manager.transaction(async (manager) => {
         const users = manager.getRepository(User);
-        const user = await users.findOneBy({ id: targetUserId });
+        const user = await users.findOne({
+          where: { id: targetUserId },
+          lock: { mode: "pessimistic_write" },
+        });
         if (!user) {
           throw new NotFoundException("User was not found");
         }
@@ -489,7 +492,10 @@ export class AdminUsersService {
     const { saved, previousStatus } =
       await this.usersRepository.manager.transaction(async (manager) => {
         const users = manager.getRepository(User);
-        const user = await users.findOneBy({ id: targetUserId });
+        const user = await users.findOne({
+          where: { id: targetUserId },
+          lock: { mode: "pessimistic_write" },
+        });
         if (!user) {
           throw new NotFoundException("User was not found");
         }

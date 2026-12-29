@@ -413,6 +413,12 @@ export class CandidatePrivateFileProcessor
          UNION ALL
          SELECT 1 FROM candidate_application_documents WHERE file_path = $1
          UNION ALL
+         SELECT 1 FROM employer_company_verification_documents
+         WHERE storage_path = $1
+         UNION ALL
+         SELECT 1 FROM employer_organizations
+         WHERE logo_storage_path = $1
+         UNION ALL
          SELECT 1 FROM candidate_applications WHERE resume_path = $1
        ) AND NOT EXISTS (
          SELECT 1 FROM candidate_private_file_scans

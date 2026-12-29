@@ -201,8 +201,9 @@
           employmentTypes: ["full-time", "part-time", "contract", "internship", "temporary"],
           workplaceTypes: ["onsite", "hybrid", "remote"],
           applicationStages: [
-            { key: "submitted", label: "Submitted", transitions: ["in_review", "interview", "rejected"] },
-            { key: "in_review", label: "In review", transitions: ["interview", "rejected"] },
+            { key: "submitted", label: "Submitted", transitions: ["shortlisted", "in_review", "interview", "rejected"] },
+            { key: "in_review", label: "In review", transitions: ["shortlisted", "interview", "rejected"] },
+            { key: "shortlisted", label: "Shortlisted", transitions: ["interview", "rejected"] },
             { key: "interview", label: "Interview", transitions: ["rejected"] },
             { key: "rejected", label: "Rejected", transitions: [] },
           ],
@@ -222,6 +223,7 @@
           Number(localStorage.getItem("esllp-employer-organization-id")) ||
           null,
         employerJobsPage: 1,
+        employerJobRevisions: new Map(),
         employerApplicantsPage: 1,
         employerApplicantFilters: {},
         workspaceJobPage: 1,
@@ -232,6 +234,106 @@
         employerCandidatePage: 1,
         employerCandidateQuery: "",
       };
+      function jobRevisionDiffMarkup(items, allowLoad = false) {
+        return items
+          .map((revision, index) => {
+            const previous = items[index + 1]?.snapshot;
+            const current = revision.snapshot || {};
+            const changed = Object.entries(current).filter(
+              ([key, value]) =>
+                !["schemaVersion", "id", "createdAt", "updatedAt"].includes(
+                  key,
+                ) &&
+                (!previous ||
+                  JSON.stringify(previous[key]) !== JSON.stringify(value)),
+            );
+            const valueText = (value) => {
+              if (value == null) return "—";
+              if (typeof value === "string") return value;
+              return JSON.stringify(value, null, 2) ?? String(value);
+            };
+            const fields = changed.length
+              ? changed
+                  .map(
+                    ([key, value]) =>
+                      `<div class="job-revision-diff-row"><strong>${escapeHtml(key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`).replace(/^./, (letter) => letter.toUpperCase()))}</strong><p><b>Before:</b><br><pre>${escapeHtml(previous ? valueText(previous[key]) : "No earlier revision")}</pre></p><p><b>After:</b><br><pre>${escapeHtml(valueText(value))}</pre></p></div>`,
+                  )
+                  .join("")
+              : "<p>No tracked fields changed in this revision.</p>";
+            return `<details class="workspace-notice"><summary>Revision ${revision.revisionNumber} · ${escapeHtml(revision.action.replaceAll("_", " "))} · ${escapeHtml(new Date(revision.createdAt).toLocaleString())}</summary><p>${previous ? `Compared with revision ${items[index + 1].revisionNumber}.` : "Baseline snapshot; earlier history is unavailable."}</p><div class="job-revision-diff">${fields}</div>${allowLoad ? `<button class="button" type="button" data-load-job-revision="${revision.revisionNumber}">Load this version into the editor</button>` : ""}</details>`;
+          })
+          .join("");
+      }
+      function populateEmployerJobForm(form, job, heading) {
+        for (const field of [
+          "category",
+          "industry",
+          "workplaceType",
+          "employmentType",
+        ]) {
+          const select = form.elements[field];
+          if (
+            job[field] &&
+            ![...select.options].some((option) => option.value === job[field])
+          ) {
+            select.add(new Option(`${job[field]} · inactive`, job[field]));
+          }
+        }
+        form.elements.jobId.value = String(job.id);
+        for (const field of [
+          "title",
+          "location",
+          "category",
+          "industry",
+          "workplaceType",
+          "employmentType",
+          "salaryMin",
+          "salaryMax",
+          "salaryCurrency",
+          "salaryPeriod",
+          "numberOfOpenings",
+          "applicationDeadline",
+          "experience",
+          "skills",
+          "preferredSkills",
+          "description",
+          "applicationQuestions",
+          "requiredDocuments",
+        ]) {
+          form.elements[field].value =
+            field === "applicationQuestions"
+              ? (job.applicationQuestions || [])
+                  .map((question) => {
+                    const optional = question.required ? "" : "[optional] ";
+                    const prefix = question.eligibilityCheck
+                      ? "[eligibility] "
+                      : question.type === "yes_no"
+                        ? "[yes/no] "
+                        : question.type === "single_choice"
+                          ? `[choice:${(question.options || []).join("|")}] `
+                          : "";
+                    return `${optional}${prefix}${question.question}`;
+                  })
+                  .join("\n")
+              : field === "requiredDocuments"
+                ? (job.requiredDocuments || [])
+                    .map(
+                      (document) =>
+                        `${document.required ? "" : "[optional] "}${document.label}`,
+                    )
+                    .join("\n")
+                : field === "skills"
+                  ? (job.skills || []).join(", ")
+                  : field === "preferredSkills"
+                    ? (job.preferredSkills || []).join(", ")
+                    : (job[field] ?? "");
+        }
+        form.querySelector("#employer-job-form-title").textContent =
+          heading || `Edit ${job.title}`;
+        form.querySelector('[type="submit"]').textContent =
+          "Save job changes";
+        form.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
       const searchForm = document.querySelector("#job-search");
       const keywordInput = document.querySelector("#keyword");
       const locationInput = document.querySelector("#location");
@@ -2150,7 +2252,7 @@
           </label>
           <label class="auth-field" for="auth-company-website"><span class="auth-field-label">Company website <span>(optional)</span></span>
             <input id="auth-company-website" name="companyWebsite" type="url" autocomplete="url" maxlength="500" placeholder="https://example.com">
-          </label>`
+          </label><p id="employer-company-match-status" class="auth-card-copy" role="status" aria-live="polite"></p>`
               : ""
           }
           ${isSignup && accountType === "employer" && inviteToken ? `<input name="invitationToken" type="hidden" value="${escapeHtml(inviteToken)}">` : ""}
@@ -2191,6 +2293,54 @@
         void mountCaptchaWidgets();
         if (!isSignup && accountType === "candidate" && !inviteToken) {
           void mountGoogleSignInButton();
+        }
+      }
+
+      let employerCompanyMatchSequence = 0;
+
+      async function checkEmployerCompanyMatches() {
+        const form = authCard.querySelector(
+          '#auth-form[data-account-type="employer"]',
+        );
+        const status = form?.querySelector("#employer-company-match-status");
+        if (!form || !status || inviteTokenFromAuthRoute()) return;
+        status.classList.remove("error");
+        const name = String(
+          new FormData(form).get("companyName") || "",
+        ).trim();
+        const website = String(
+          new FormData(form).get("companyWebsite") || "",
+        ).trim();
+        if (!name && !website) {
+          status.textContent = "";
+          return;
+        }
+        const sequence = ++employerCompanyMatchSequence;
+        status.textContent = "Checking existing public company profiles…";
+        try {
+          const params = new URLSearchParams({ name, website });
+          const response = await fetch(
+            `/api/public-companies/matches?${params}`,
+            { cache: "no-store" },
+          );
+          const result = await readAuthResponse(response);
+          if (sequence !== employerCompanyMatchSequence) return;
+          const matches = Array.isArray(result.items) ? result.items : [];
+          if (!matches.length) {
+            status.innerHTML =
+              'No matching public company with current roles was found. Private or inactive workspaces are not searchable here; if you are joining an existing team, contact its owner or <a href="/contact">esllp support</a> before creating another workspace.';
+            return;
+          }
+          status.innerHTML = `A public company profile may already exist: ${matches
+            .map(
+              (company) =>
+                `<a href="/companies/${encodeURIComponent(company.slug)}">${escapeHtml(company.name)}</a>`,
+            )
+            .join(", ")}. These results include approved companies with current roles. If this is your company, sign in or ask its owner for an invitation instead of creating another workspace.`;
+        } catch (error) {
+          if (sequence !== employerCompanyMatchSequence) return;
+          status.textContent = `Existing company profiles could not be checked: ${displayAuthError(error)}`;
+          status.classList.add("error");
         }
       }
 
@@ -2708,6 +2858,15 @@
         const ctaLabel = entry.ctaLabel || "Learn more →";
         announcement.innerHTML = `${image}<strong>${escapeHtml(entry.title)}</strong>${entry.summary ? ` ${escapeHtml(entry.summary)}` : ""} <a href="${escapeHtml(ctaUrl)}">${escapeHtml(ctaLabel)}</a>`;
       }
+
+      authCard.addEventListener("focusout", (event) => {
+        if (
+          event.target?.id === "auth-company-name" ||
+          event.target?.id === "auth-company-website"
+        ) {
+          void checkEmployerCompanyMatches();
+        }
+      });
 
       authCard.addEventListener("submit", async (event) => {
         if (event.target.id === "superadmin-mfa-setup-form") {
@@ -4922,6 +5081,24 @@
       }
 
       profileContent.addEventListener("change", async (event) => {
+        const applicantView = event.target.closest("[data-applicant-view]");
+        if (applicantView) {
+          if (!applicantView.value) return;
+          try {
+            const views = await readAuthResponse(
+              await employerRequest("/api/employer/candidate-searches"),
+            );
+            const view = views.find(
+              (item) => String(item.id) === applicantView.value,
+            );
+            if (view?.filters) await loadEmployerApplicants(1, view.filters);
+          } catch (error) {
+            showToast(
+              `Saved applicant view could not be loaded: ${displayAuthError(error)}`,
+            );
+          }
+          return;
+        }
         if (event.target.closest("#profile-form"))
           updateResumeBuilderPreview();
         if (
@@ -5000,6 +5177,12 @@
       });
 
       profileContent.addEventListener("reset", (event) => {
+        if (event.target.id === "employer-applicant-filter") {
+          window.setTimeout(() => {
+            loadEmployerApplicants(1, {});
+          }, 0);
+          return;
+        }
         if (event.target.id !== "employer-job-form") return;
         window.setTimeout(() => {
           event.target.elements.jobId.value = "";
@@ -5466,7 +5649,7 @@
           <section class="workspace-panel"><h2>Your account link</h2><form class="profile-fields" id="username-form" novalidate><label class="profile-field">Username<input name="username" type="text" pattern="[A-Za-z0-9][A-Za-z0-9-]{2,29}" minlength="3" maxlength="30" autocomplete="username" required value="${escapeHtml(authState.user.username || "")}"></label><p class="profile-field">Company page link: <a href="/u/${encodeURIComponent(authState.user.username || "")}" target="_blank" rel="noopener noreferrer">${escapeHtml(location.origin)}/u/${escapeHtml(authState.user.username || "")}</a></p><div class="profile-form-actions full"><button class="button button-light" type="submit">Update link</button></div></form><small>Employer account links redirect to your public company page.</small></section>
           <section class="workspace-welcome"><h2>${pendingEmployer ? "Your employer workspace is awaiting approval." : "Build a great team, one thoughtful hire at a time."}</h2><p>${pendingEmployer ? "Once approved, you’ll be able to update your company, publish roles, review applications, and coordinate hiring." : "Publish roles, review candidate applications, coordinate interviews, and keep your hiring team aligned from one workspace."}</p>${pendingEmployer ? "" : `<a class="button button-lime" href="#dashboard/jobs">${canManageJobs ? "Manage open roles" : "Review job listings"} →</a>`}</section>
           <div class="workspace-stat-grid">
-            <article class="workspace-stat"><span class="workspace-stat-label">Active jobs</span><strong class="workspace-stat-value">${metrics.activeJobs}</strong><span class="workspace-stat-note">${pendingEmployer ? "Job publishing unlocks after approval." : `${dashboard.limits.jobsRemaining} publish slot(s) remaining · limit ${dashboard.limits.activeJobs}`}</span></article>
+            <article class="workspace-stat"><span class="workspace-stat-label">Active jobs</span><strong class="workspace-stat-value">${metrics.activeJobs}</strong><span class="workspace-stat-note">${pendingEmployer ? "Job publishing unlocks after approval." : `${dashboard.limits.jobsRemaining} plan slot(s) remaining · limit ${dashboard.limits.activeJobs} · ${dashboard.metrics.paidPostingJobs} paid add-on(s)`}</span></article>
             ${canViewHiringPipeline ? `
             <article class="workspace-stat"><span class="workspace-stat-label">Total applicants</span><strong class="workspace-stat-value">${metrics.totalApplicants}</strong><span class="workspace-stat-note">${pipeline.submitted || 0} awaiting review</span></article>
             ` : ""}
@@ -5516,18 +5699,34 @@
           <section class="workspace-panel"><form id="employer-company-form" class="employer-form">
             <label>Company name<input name="name" value="${escapeHtml(company.name)}" minlength="2" maxlength="160" required></label>
             <label>Website<input name="website" type="url" value="${escapeHtml(company.website || "")}" maxlength="500" placeholder="https://example.com"></label>
-            <label>Company logo URL<input name="logoUrl" type="url" value="${escapeHtml(company.logoUrl || "")}" maxlength="1000" placeholder="https://example.com/logo.png"><span>Use an HTTPS image URL. The public page will not send referrer details.</span></label>
             <label>Industry<select name="industry"><option value="">Select an industry</option>${state.jobTaxonomies.industries.map((industry) => `<option value="${escapeHtml(industry)}"${company.industry === industry ? " selected" : ""}>${escapeHtml(industry)}</option>`).join("")}${company.industry && !state.jobTaxonomies.industries.includes(company.industry) ? `<option value="${escapeHtml(company.industry)}" selected>${escapeHtml(company.industry)} · inactive</option>` : ""}</select></label>
             <label>Company size<select name="companySize"><option value="">Select size</option>${["1-10", "11-50", "51-200", "201-500", "501-1000", "1000+"].map((size) => `<option value="${size}"${company.companySize === size ? " selected" : ""}>${size} employees</option>`).join("")}</select></label>
             <label class="full">About your company<textarea name="description" maxlength="5000" placeholder="What does your company do?">${escapeHtml(company.description || "")}</textarea></label>
             <div class="employer-form-actions full"><button class="button button-dark" type="submit">Save company profile</button><span id="company-form-status" role="status"></span></div>
           </form></section>`;
+          profileContent.insertAdjacentHTML("beforeend", `<section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Company logo</h2><p>Upload a JPEG, PNG, or WebP image up to 4 MB. It is normalized before display on public company pages.</p></div></div>
+            ${company.logoUrl ? `<img src="${escapeHtml(company.logoUrl)}" alt="${escapeHtml(company.name)} logo preview" referrerpolicy="no-referrer" loading="lazy" style="max-width:180px;max-height:90px;object-fit:contain">` : '<p class="workspace-muted">No logo uploaded.</p>'}
+            <form id="employer-company-logo-form" class="employer-form"><label>Choose a logo<input name="file" type="file" accept="image/jpeg,image/png,image/webp" required></label><div class="employer-form-actions full"><button class="button button-dark" type="submit">Upload logo</button>${company.logoUrl ? '<button class="button button-light" type="button" data-remove-company-logo>Remove logo</button>' : ""}<span role="status"></span></div></form>
+          </section>`);
           profileContent.insertAdjacentHTML("beforeend", `${workspaceHeading("Trust & identity", "Company verification", "Submit public registration details for an administrator to review. Account approval is separate from company verification.")}
           <section class="workspace-panel"><p>Verification status: <strong>${escapeHtml(company.verificationStatus || "unsubmitted")}</strong>${company.verificationNote ? `<br>${escapeHtml(company.verificationNote)}` : ""}</p>
-            ${company.verificationStatus === "pending" ? '<p class="workspace-notice">Your request is waiting for administrator review.</p>' : company.verificationStatus === "verified" ? '<p class="workspace-notice">This company has been verified by the platform.</p>' : `<form id="employer-company-verification-form" class="employer-form"><label class="full">Company registration and public evidence<textarea name="details" minlength="30" maxlength="2000" required placeholder="Describe the legal registration and provide public evidence such as a government registry URL. Do not include passwords or sensitive personal data.">${escapeHtml(company.verificationDetails || "")}</textarea></label><div class="employer-form-actions full"><button class="button button-dark" type="submit">Request company verification</button><span role="status"></span></div></form>`}
+            ${company.verificationStatus === "pending" ? '<p class="workspace-notice">Your request is waiting for administrator review. You can add up to five supporting documents while it is pending.</p>' : company.verificationStatus === "verified" ? '<p class="workspace-notice">This company has been verified. Submitting corrected registration details will temporarily remove the badge while the updated information is reviewed.</p>' : ""}
+            ${company.verificationStatus !== "pending" ? `<form id="employer-company-verification-form" class="employer-form">
+              <label>Legal entity name<input name="legalName" value="${escapeHtml(company.verificationLegalName || company.name)}" minlength="2" maxlength="180" required></label>
+              <label>Registration number<input name="registrationNumber" value="${escapeHtml(company.verificationRegistrationNumber || "")}" minlength="2" maxlength="100" required></label>
+              <label>Country or jurisdiction<input name="jurisdiction" value="${escapeHtml(company.verificationJurisdiction || "")}" minlength="2" maxlength="100" required></label>
+              <label class="full">Public HTTPS registry or evidence URL<input name="evidenceUrl" type="url" value="${escapeHtml(company.verificationEvidenceUrl || "")}" maxlength="500" placeholder="https://registry.example/company/123" required></label>
+              <label class="full">Additional context (optional)<textarea name="details" maxlength="2000" placeholder="Add context that helps the reviewer confirm the registration. Do not include passwords or sensitive personal data.">${escapeHtml(company.verificationDetails || "")}</textarea></label>
+              <div class="employer-form-actions full"><button class="button button-dark" type="submit">${company.verificationStatus === "verified" ? "Submit corrected details for review" : "Request company verification"}</button><span role="status"></span></div>
+            </form>` : ""}
+            ${company.verificationHistory?.length ? `<div class="workspace-action-list"><h3>Verification history</h3>${company.verificationHistory.map((item) => `<div class="workspace-action-list"><div class="workspace-action"><span>${escapeHtml(item.status)} · ${escapeHtml(new Date(item.createdAt).toLocaleDateString())}</span><span>${item.reviewNote ? escapeHtml(item.reviewNote) : "No reviewer note"}</span></div>${item.documents?.map((document) => `<div class="workspace-action"><span>Evidence: ${escapeHtml(document.originalName)} · ${escapeHtml(document.status)}</span><button class="button button-light" type="button" data-remove-company-verification-document="${document.id}" data-request-status="${escapeHtml(item.status)}">${item.status === "pending" ? "Remove" : "Delete retained evidence"}</button></div>`).join("") || ""}</div>`).join("")}</div>` : ""}
+            ${company.verificationStatus === "pending" ? `<div class="workspace-action-list"><h3>Supporting documents</h3><p>Up to five documents can be attached to this pending request. You can remove files from the history above.</p><form id="employer-company-verification-document-form" class="employer-form"><label>Add a PDF or DOCX<input name="file" type="file" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" required></label><div class="employer-form-actions full"><button class="button button-dark" type="submit">Upload supporting document</button><span role="status"></span></div></form></div>` : ""}
           </section>`);
         } catch (error) {
-          profileContent.innerHTML = `<div class="workspace-notice error">${escapeHtml(displayAuthError(error))}</div>`;
+          profileContent.innerHTML = `<div class="workspace-notice error" role="alert">${escapeHtml(displayAuthError(error))} <button class="button button-light" type="button" data-retry-employer-interviews>Try again</button></div>`;
+          profileContent
+            .querySelector("[data-retry-employer-interviews]")
+            ?.addEventListener("click", () => loadEmployerInterviews(page));
         }
       }
 
@@ -5548,7 +5747,7 @@
           profileContent.innerHTML = `${pendingEmployer ? pendingEmployerNotice("Job listings are read-only until an administrator approves your employer account.") : ""}
           ${!pendingEmployer && !canManageJobs ? '<div class="workspace-notice">Your company role can review job listings but cannot create or change them.</div>' : ""}
           ${workspaceHeading(pendingEmployer ? "Read-only preview" : "Hiring", pendingEmployer ? "Your job listings" : "Manage jobs", pendingEmployer ? "Review the listings currently associated with your company." : "Create drafts, publish open roles, and manage every vacancy owned by your company.")}
-          <div class="workspace-notice">Plan capacity: ${limits.activeJobs} active job(s), ${limits.seats} team seat(s). Drafts do not use a published job slot.</div>
+          <div class="workspace-notice">Plan capacity: ${limits.activeJobs} plan-funded active job slot(s), plus separately purchased posting add-ons; ${limits.seats} team seat(s). Drafts do not use a published job slot.</div>
           ${
             !canManageJobs
               ? ""
@@ -5593,7 +5792,7 @@
                 )
                 .join("")}</select></label>
               <label>Number of openings<input name="numberOfOpenings" type="number" min="1" max="2000000000" step="1" value="1" required></label>
-              <label>Application deadline<input name="applicationDeadline" type="date"></label>
+              <label>Application deadline <span>(optional; without one, the job stays active until closed)</span><input name="applicationDeadline" type="date"></label>
               <label>Experience<input name="experience" maxlength="80" placeholder="3+ years"></label>
               <label class="full">Required skills <span>(up to 30; separate with commas)</span><input name="skills" maxlength="2000" placeholder="JavaScript, SQL"></label>
               <label class="full">Preferred skills <span>(optional; up to 30; candidates are not excluded for these)</span><input name="preferredSkills" maxlength="2000" placeholder="Cloud platforms, data visualization"></label>
@@ -5616,9 +5815,25 @@
           ${canMatchCandidates ? `<section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Discoverable candidate matches</h2><p>Ranks only candidate profiles set to recruiter-visible, using listed skills and role preferences. It does not search private resume text or make hiring decisions.</p></div></div><form id="employer-job-match-form" class="employer-form"><label>Published job<select name="jobId" required>${result.items.filter((job) => job.isActive).map((job) => `<option value="${job.id}">${escapeHtml(job.title)}</option>`).join("")}</select></label><button class="button button-dark" type="submit"${result.items.some((job) => job.isActive) ? "" : " disabled"}>Find profile matches</button></form><div id="employer-job-match-results" role="status" aria-live="polite"></div></section>` : ""}
           <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Your listings</h2><p>${result.total} job(s) owned by this company.</p></div></div>
             ${result.items.some((job) => job.requiresPostingPurchase) ? '<div class="workspace-notice">Approved listings are on hold because your plan has no open-job capacity. Visit Plan &amp; billing to purchase a one-time posting or change your plan.</div>' : ""}
-            ${result.items.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Role</th><th>Location</th><th>Salary</th><th>Openings</th><th>Deadline</th><th>Applicants</th><th>Status</th><th>Created</th>${canManageJobs ? "<th>Actions</th>" : ""}</tr></thead><tbody>${result.items.map((job) => `<tr><td>${escapeHtml(job.title)}</td><td>${escapeHtml(job.location)}</td><td>${job.salaryMin == null && job.salaryMax == null ? "Not provided" : `${escapeHtml(job.salaryCurrency)} ${job.salaryMin ?? ""}${job.salaryMin != null && job.salaryMax != null ? "–" : ""}${job.salaryMax ?? ""} / ${escapeHtml(job.salaryPeriod)}`}</td><td>${job.numberOfOpenings ?? 1}</td><td>${escapeHtml(job.applicationDeadline || "—")}</td><td>${job.applicationCount}</td><td><span class="employer-pill">${job.expired ? "expired" : job.isActive ? "published" : job.requiresPostingPurchase ? "approved · billing required" : escapeHtml(job.moderationStatus || "draft")}</span>${job.moderationNote ? `<small>${escapeHtml(job.moderationNote)}</small>` : ""}</td><td>${escapeHtml(new Date(job.createdAt).toLocaleDateString())}</td>${canManageJobs ? `<td><button class="button" type="button" data-edit-employer-job="${job.id}">${job.expired ? "Edit to renew" : "Edit"}</button> ${job.isActive ? `<button class="button" type="button" data-close-employer-job="${job.id}">Close</button>` : job.requiresPostingPurchase ? '<a class="button button-dark" href="#dashboard/billing">Go to billing</a>' : `<button class="button button-dark" type="button" data-publish-employer-job="${job.id}">${job.moderationStatus === "approved" ? "Publish" : job.expired ? "Renew & submit" : "Submit for review"}</button>`}</td>` : ""}</tr>`).join("")}</tbody></table></div>${result.total > result.limit ? `<div class="employer-form-actions"><span>Page ${result.page} of ${Math.ceil(result.total / result.limit)} · ${result.total} jobs</span><button class="button" type="button" data-employer-jobs-page="${result.page - 1}"${result.page <= 1 ? " disabled" : ""}>← Previous</button><button class="button" type="button" data-employer-jobs-page="${result.page + 1}"${result.page * result.limit >= result.total ? " disabled" : ""}>Next →</button></div>` : ""}` : `<div class="empty-state"><h2>No job listings yet</h2><p>${pendingEmployer ? "Job creation will be available after administrator approval." : canManageJobs ? "Create your first draft above. You stay in control of when it goes live." : "No job listings are available to review yet."}</p></div>`}
+            ${result.items.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Role</th><th>Location</th><th>Salary</th><th>Openings</th><th>Deadline</th><th>Applicants</th><th>Status</th><th>Created</th>${canManageJobs ? "<th>Actions</th>" : ""}</tr></thead><tbody>${result.items.map((job) => `<tr><td>${escapeHtml(job.title)}</td><td>${escapeHtml(job.location)}</td><td>${job.salaryMin == null && job.salaryMax == null ? "Not provided" : `${escapeHtml(job.salaryCurrency)} ${job.salaryMin ?? ""}${job.salaryMin != null && job.salaryMax != null ? "–" : ""}${job.salaryMax ?? ""} / ${escapeHtml(job.salaryPeriod)}`}</td><td>${job.numberOfOpenings ?? 1}</td><td>${escapeHtml(job.applicationDeadline || "—")}</td><td>${job.applicationCount}</td><td><span class="employer-pill">${job.expired ? "expired" : job.isActive ? "published" : job.requiresPostingPurchase ? "approved · billing required" : escapeHtml(job.moderationStatus || "draft")}</span>${job.moderationNote ? `<small>${escapeHtml(job.moderationNote)}</small>` : ""}${job.expired ? `<small>${job.isActive ? "Update the deadline to renew this still-active listing." : "To renew, update the deadline, save, then submit again."}</small>` : ""}</td><td>${escapeHtml(new Date(job.createdAt).toLocaleDateString())}</td>${canManageJobs ? `<td><button class="button" type="button" data-edit-employer-job="${job.id}">${job.expired ? "Edit to renew" : "Edit"}</button> ${job.isActive ? `<button class="button" type="button" data-close-employer-job="${job.id}">Close</button>` : job.requiresPostingPurchase ? '<a class="button button-dark" href="#dashboard/billing">Go to billing</a>' : `<button class="button button-dark" type="button" data-publish-employer-job="${job.id}">${job.moderationStatus === "approved" ? "Publish" : job.expired ? "Renew & submit" : "Submit for review"}</button>`}</td>` : ""}</tr>`).join("")}</tbody></table></div>${result.total > result.limit ? `<div class="employer-form-actions"><span>Page ${result.page} of ${Math.ceil(result.total / result.limit)} · ${result.total} jobs</span><button class="button" type="button" data-employer-jobs-page="${result.page - 1}"${result.page <= 1 ? " disabled" : ""}>← Previous</button><button class="button" type="button" data-employer-jobs-page="${result.page + 1}"${result.page * result.limit >= result.total ? " disabled" : ""}>Next →</button></div>` : ""}` : `<div class="empty-state"><h2>No job listings yet</h2><p>${pendingEmployer ? "Job creation will be available after administrator approval." : canManageJobs ? "Create your first draft above. You stay in control of when it goes live." : "No job listings are available to review yet."}</p></div>`}
           </section>`;
           if (canManageJobs) {
+            const jobHistoryPanel = document.createElement("section");
+            jobHistoryPanel.className = "workspace-panel";
+            jobHistoryPanel.id = "employer-job-history";
+            jobHistoryPanel.hidden = true;
+            profileContent.append(jobHistoryPanel);
+            profileContent
+              .querySelectorAll("[data-edit-employer-job]")
+              .forEach((editButton) => {
+                const historyButton = document.createElement("button");
+                historyButton.className = "button";
+                historyButton.type = "button";
+                historyButton.textContent = "History";
+                historyButton.dataset.employerJobHistory =
+                  editButton.dataset.editEmployerJob;
+                editButton.before(historyButton);
+              });
             const form = profileContent.querySelector("#employer-job-form");
             form.dataset.jobs = JSON.stringify(result.items);
             const assistanceButton = form.querySelector(
@@ -5889,7 +6104,7 @@
             });
           }
         } catch (error) {
-          profileContent.innerHTML = `<div class="workspace-notice error">${escapeHtml(displayAuthError(error))}</div>`;
+          profileContent.innerHTML = `<div class="workspace-notice error" role="alert">${escapeHtml(displayAuthError(error))} <button class="button button-light" type="button" data-retry-employer-interviews>Try again</button></div>`;
         }
       }
 
@@ -5918,7 +6133,7 @@
             ${["owner", "admin"].includes(role) ? `<form id="employer-team-invite-form" class="employer-form"><label>Work email<input name="email" type="email" maxlength="254" required></label><label>Company role<select name="role"><option value="recruiter">Recruiter — manage jobs and candidates</option><option value="hiring_manager">Hiring manager — review candidates</option><option value="billing">Billing — manage subscription</option><option value="admin">Admin — manage company and team</option></select></label><div class="employer-form-actions full"><button class="button button-dark" type="submit">Send invitation</button><span id="team-invite-status" role="status"></span></div></form>` : '<p class="workspace-notice">Only company owners and admins can invite or change team access.</p>'}
           </section>
           <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Members</h2><p>${team.filter((member) => member.status === "active").length} active · ${team.filter((member) => member.status === "invited").length} invited</p></div></div>
-            ${team.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Member</th><th>Role</th><th>Status</th><th>Access</th></tr></thead><tbody>${team.map((member) => `<tr><td>${escapeHtml(member.displayName || member.email)}<br><small>${escapeHtml(member.email)}</small></td><td>${escapeHtml(member.role.replace(/_/g, " "))}</td><td><span class="employer-pill">${escapeHtml(member.status)}</span></td><td>${role === "owner" || role === "admin" ? (member.role === "owner" ? "Owner" : member.status === "invited" || member.status === "expired" ? `<button class="button" type="button" data-resend-team-invite="${member.id}">Resend invitation</button>` : member.status === "active" ? `<select class="team-member-role" data-team-member="${member.id}"><option value="recruiter"${member.role === "recruiter" ? " selected" : ""}>Recruiter</option><option value="hiring_manager"${member.role === "hiring_manager" ? " selected" : ""}>Hiring manager</option><option value="billing"${member.role === "billing" ? " selected" : ""}>Billing</option><option value="admin"${member.role === "admin" ? " selected" : ""}>Admin</option><option value="removed">Remove access</option></select>` : "Removed") : "View only"}${role === "owner" && member.status === "active" && member.role !== "owner" ? ` <button class="button" type="button" data-transfer-team-ownership="${member.id}">Transfer ownership</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty-state"><p>No team members yet.</p></div>'}
+            ${team.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Member</th><th>Role</th><th>Status</th><th>Access</th></tr></thead><tbody>${team.map((member) => `<tr><td>${escapeHtml(member.displayName || member.email)}<br><small>${escapeHtml(member.email)}</small></td><td>${escapeHtml(member.role.replace(/_/g, " "))}</td><td><span class="employer-pill">${escapeHtml(member.status)}</span></td><td>${role === "owner" || role === "admin" ? (member.role === "owner" ? "Owner" : member.status === "invited" || member.status === "expired" ? `<button class="button" type="button" data-resend-team-invite="${member.id}">Resend invitation</button> <button class="button button-light" type="button" data-revoke-team-invite="${member.id}">Revoke</button>` : member.status === "active" ? `<select class="team-member-role" data-team-member="${member.id}"><option value="recruiter"${member.role === "recruiter" ? " selected" : ""}>Recruiter</option><option value="hiring_manager"${member.role === "hiring_manager" ? " selected" : ""}>Hiring manager</option><option value="billing"${member.role === "billing" ? " selected" : ""}>Billing</option><option value="admin"${member.role === "admin" ? " selected" : ""}>Admin</option><option value="removed">Remove access</option></select>` : "Removed") : "View only"}${role === "owner" && member.status === "active" && member.role !== "owner" ? ` <button class="button" type="button" data-transfer-team-ownership="${member.id}">Transfer ownership</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty-state"><p>No team members yet.</p></div>'}
           </section>`;
         } catch (error) {
           profileContent.innerHTML = `<div class="workspace-notice error">${escapeHtml(displayAuthError(error))}</div>`;
@@ -5946,8 +6161,17 @@
                 member.role,
               ),
           );
-          profileContent.innerHTML = `${workspaceHeading("Hiring calendar", "Upcoming interviews", "Times are shown in India Standard Time. Candidates can accept, decline or request a new time.")}
-          <section class="workspace-panel">${interviews.length ? `<div class="workspace-action-list">${interviews.map((item) => `<article class="workspace-action"><span><strong>${escapeHtml(item.candidateName)}</strong><br><small>${escapeHtml(item.jobTitle)} · ${escapeHtml(item.roundName || "Interview")} · Round ${item.roundNumber || 1} · ${escapeHtml(new Date(item.startsAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }))} IST · ${item.durationMinutes} minutes</small><br><small>Lead interviewer: ${escapeHtml(item.interviewerName || "Not assigned")} · Candidate: ${escapeHtml((item.candidateResponse || "pending").replace(/_/g, " "))}</small>${item.participants?.length ? `<br><small>Panel: ${item.participants.map((participant) => escapeHtml(participant.displayName)).join(", ")}</small>` : ""}${item.meetingUrl ? `<br><a class="text-link" href="${escapeHtml(item.meetingUrl)}" target="_blank" rel="noopener noreferrer">Meeting link</a>` : ""}${item.location ? `<br>${escapeHtml(item.location)}` : ""}<details><summary>Reschedule / edit panel</summary><form class="employer-interview-reschedule-form employer-inline-form" data-interview-id="${item.id}"><label>Round name<input name="roundName" maxlength="80" value="${escapeHtml(item.roundName || "Interview")}" required></label><label>Round number<input name="roundNumber" type="number" min="1" max="20" value="${item.roundNumber || 1}" required></label><label>New time<input name="startsAt" type="datetime-local" required></label><label>Duration<select name="durationMinutes"><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option><option value="90">90 minutes</option></select></label><label>Lead interviewer<select name="interviewerUserId">${interviewers.map((member) => `<option value="${member.userId}"${String(member.userId) === String(item.interviewerUserId) ? " selected" : ""}>${escapeHtml(member.displayName || member.email)}</option>`).join("")}</select></label><label>Panel participants<select name="participantUserIds" multiple size="4">${interviewers.map((member) => `<option value="${member.userId}"${item.participants?.some((participant) => String(participant.userId) === String(member.userId)) ? " selected" : ""}>${escapeHtml(member.displayName || member.email)}</option>`).join("")}</select></label><label>Meeting link<input name="meetingUrl" type="url" maxlength="1000" value="${escapeHtml(item.meetingUrl || "")}"></label><label>Location<input name="location" maxlength="500" value="${escapeHtml(item.location || "")}"></label><button class="button" type="submit">Save changes</button></form></details></span><span><button class="button button-dark" type="button" data-complete-interview="${item.id}">Mark complete</button><br><button class="button" type="button" data-cancel-interview="${item.id}">Cancel</button></span></article>`).join("")}</div>${result.total > result.limit ? `<div class="employer-form-actions"><button class="button" type="button" data-employer-interviews-page="${result.page - 1}"${result.page <= 1 ? " disabled" : ""}>← Previous</button><span>Page ${result.page} of ${Math.ceil(result.total / result.limit)}</span><button class="button" type="button" data-employer-interviews-page="${result.page + 1}"${result.page * result.limit >= result.total ? " disabled" : ""}>Next →</button></div>` : ""}` : '<div class="empty-state"><h2>No upcoming interviews</h2><p>Schedule an interview from an applicant’s profile to see it here.</p></div>'}</section>`;
+          profileContent.innerHTML = `${workspaceHeading("Hiring calendar", "Interview history", "Times are shown in India Standard Time. Scheduled interviews can be rescheduled or cancelled; completed records remain available for feedback and reporting.")}
+          <section class="workspace-panel">${interviews.length ? `<div class="workspace-action-list">${interviews.map((item) => {
+            const isScheduled = item.status === "scheduled";
+            const durationLabel = `${item.durationMinutes} minutes`;
+            const controls = isScheduled
+              ? `<details><summary>Reschedule / edit panel</summary><form class="employer-interview-reschedule-form employer-inline-form" data-interview-id="${item.id}"><label>Round name<input name="roundName" maxlength="80" value="${escapeHtml(item.roundName || "Interview")}" required></label><label>Round number<input name="roundNumber" type="number" min="1" max="20" value="${item.roundNumber || 1}" required></label><label>New time<input name="startsAt" type="datetime-local" required></label><label>Duration<select name="durationMinutes">${[15, 30, 45, 60, 90, 120, 180, 240, 480].map((duration) => `<option value="${duration}"${Number(item.durationMinutes) === duration ? " selected" : ""}>${duration} minutes</option>`).join("")}</select></label><label>Lead interviewer<select name="interviewerUserId">${interviewers.map((member) => `<option value="${member.userId}"${String(member.userId) === String(item.interviewerUserId) ? " selected" : ""}>${escapeHtml(member.displayName || member.email)}</option>`).join("")}</select></label><label>Panel participants<select name="participantUserIds" multiple size="4">${interviewers.map((member) => `<option value="${member.userId}"${item.participants?.some((participant) => String(participant.userId) === String(member.userId)) ? " selected" : ""}>${escapeHtml(member.displayName || member.email)}</option>`).join("")}</select></label><label>Meeting link<input name="meetingUrl" type="url" maxlength="1000" value="${escapeHtml(item.meetingUrl || "")}"></label><label>Location<input name="location" maxlength="500" value="${escapeHtml(item.location || "")}"></label><button class="button" type="submit">Save changes</button></form></details><button class="button button-dark" type="button" data-complete-interview="${item.id}"${new Date(item.startsAt).getTime() + item.durationMinutes * 60_000 > Date.now() ? " disabled" : ""}>Mark complete</button><button class="button" type="button" data-cancel-interview="${item.id}">Cancel</button>`
+              : item.status === "completed"
+                ? '<span class="employer-pill">Completed</span>'
+                : `<span class="employer-pill">${escapeHtml(item.status.replaceAll("_", " "))}</span>`;
+            return `<article class="workspace-action"><span><strong>${escapeHtml(item.candidateName)}</strong><br><small>${escapeHtml(item.jobTitle)} · ${escapeHtml(item.roundName || "Interview")} · Round ${item.roundNumber || 1} · ${escapeHtml(new Date(item.startsAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }))} IST · ${durationLabel}</small><br><small>Lead interviewer: ${escapeHtml(item.interviewerName || "Not assigned")} · Candidate: ${escapeHtml((item.candidateResponse || "pending").replace(/_/g, " "))}</small>${item.participants?.length ? `<br><small>Panel: ${item.participants.map((participant) => escapeHtml(participant.displayName)).join(", ")}</small>` : ""}${item.meetingUrl ? `<br><a class="text-link" href="${escapeHtml(item.meetingUrl)}" target="_blank" rel="noopener noreferrer">Meeting link</a>` : ""}${item.location ? `<br>${escapeHtml(item.location)}` : ""}</span><span>${controls}</span></article>`;
+          }).join("")}</div>${result.total > result.limit ? `<div class="employer-form-actions"><button class="button" type="button" data-employer-interviews-page="${result.page - 1}"${result.page <= 1 ? " disabled" : ""}>← Previous</button><span>Page ${result.page} of ${Math.ceil(result.total / result.limit)}</span><button class="button" type="button" data-employer-interviews-page="${result.page + 1}"${result.page * result.limit >= result.total ? " disabled" : ""}>Next →</button></div>` : ""}` : '<div class="empty-state"><h2>No interviews</h2><p>Schedule an interview from an applicant’s profile to see it here.</p></div>'}</section>`;
         } catch (error) {
           profileContent.innerHTML = `<div class="workspace-notice error">${escapeHtml(displayAuthError(error))}</div>`;
         }
@@ -5958,9 +6182,15 @@
             (item) =>
               String(item.id) === String(button.dataset.completeInterview),
           );
-          if (interview && new Date(interview.startsAt) > new Date()) {
+          if (
+            interview &&
+            new Date(interview.startsAt).getTime() +
+              interview.durationMinutes * 60_000 >
+              Date.now()
+          ) {
             button.disabled = true;
-            button.title = "An interview can be completed after its scheduled start.";
+            button.title =
+              "An interview can be completed after its scheduled end.";
           }
         }
         const interviewsHeading = profileContent.querySelector("h1");
@@ -5998,7 +6228,7 @@
               readAuthResponse(jobsResponse),
             ]);
             state.employerHiringReport = report;
-            profileContent.innerHTML = `${workspaceHeading("Recruiter reporting", "Hiring performance", "Review funnel progression, time-to-hire, interviewer responses and recruiter workload. All metrics use the selected application-created date range.")}<section class="workspace-panel"><form id="employer-hiring-report-filters" class="workspace-filter"><label>From<input type="date" name="from" value="${escapeHtml(filters.from)}" required></label><label>To<input type="date" name="to" value="${escapeHtml(filters.to)}" required></label><label>Job<select name="jobId"><option value="">All company jobs</option>${jobResult.items.map((job) => `<option value="${job.id}"${String(filters.jobId) === String(job.id) ? " selected" : ""}>${escapeHtml(job.title)}</option>`).join("")}</select></label><button class="button button-dark" type="submit">Update report</button><button class="button" type="button" data-download-hiring-report>Download CSV</button></form><p>${report.conversion.applicants} applicant(s) · generated ${escapeHtml(new Date(report.generatedAt).toLocaleString())}</p><div class="workspace-stats"><article class="workspace-stat"><span class="workspace-stat-label">Reached interview</span><strong class="workspace-stat-value">${report.conversion.interviewRate}%</strong><span class="workspace-stat-note">${report.conversion.reachedInterview} applicant(s)</span></article><article class="workspace-stat"><span class="workspace-stat-label">Hiring rate</span><strong class="workspace-stat-value">${report.conversion.hireRate}%</strong><span class="workspace-stat-note">${report.conversion.hired} recorded hire(s)</span></article><article class="workspace-stat"><span class="workspace-stat-label">Average time to hire</span><strong class="workspace-stat-value">${report.timeToHire.averageDays == null ? "—" : `${report.timeToHire.averageDays} days`}</strong><span class="workspace-stat-note">Median: ${report.timeToHire.medianDays == null ? "—" : `${report.timeToHire.medianDays} days`}</span></article></div></section><section class="workspace-panel"><h2>Funnel stages</h2>${report.funnel.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Stage</th><th>Applicants reaching stage</th><th>Share of applicants</th></tr></thead><tbody>${report.funnel.map((item) => `<tr><td>${escapeHtml(applicationStatusLabel(item.status))}</td><td>${item.count}</td><td>${item.percentOfApplicants}%</td></tr>`).join("")}</tbody></table></div>` : '<p>No application activity in this range.</p>'}</section><section class="workspace-panel"><h2>Recruiter workload</h2>${report.recruiterWorkload.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Recruiter</th><th>Assigned</th><th>Open</th><th>Hired</th></tr></thead><tbody>${report.recruiterWorkload.map((item) => `<tr><td>${escapeHtml(item.recruiter)}</td><td>${item.assignedCount}</td><td>${item.openCount}</td><td>${item.hiredCount}</td></tr>`).join("")}</tbody></table></div>` : '<p>No recruiter assignments in this range.</p>'}</section><section class="workspace-panel"><h2>Interview outcomes</h2>${report.interviewOutcomes.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Interview status</th><th>Candidate response</th><th>Count</th></tr></thead><tbody>${report.interviewOutcomes.map((item) => `<tr><td>${escapeHtml(item.status)}</td><td>${escapeHtml(item.candidateResponse.replace(/_/g, " "))}</td><td>${item.count}</td></tr>`).join("")}</tbody></table></div>` : '<p>No interviews in this range.</p>'}</section>`;
+            profileContent.innerHTML = `${workspaceHeading("Recruiter reporting", "Hiring performance", "Review funnel progression, time-to-hire, interviewer responses and recruiter workload. All metrics use the selected application-created date range.")}<section class="workspace-panel"><form id="employer-hiring-report-filters" class="workspace-filter"><label>From<input type="date" name="from" value="${escapeHtml(filters.from)}" required></label><label>To<input type="date" name="to" value="${escapeHtml(filters.to)}" required></label><label>Job<select name="jobId"><option value="">All company jobs</option>${jobResult.items.map((job) => `<option value="${job.id}"${String(filters.jobId) === String(job.id) ? " selected" : ""}>${escapeHtml(job.title)}</option>`).join("")}</select></label><button class="button button-dark" type="submit">Update report</button><button class="button" type="button" data-download-hiring-report>Download CSV</button></form>            <p>${report.conversion.applicants} applicant(s) · generated ${escapeHtml(new Date(report.generatedAt).toLocaleString())}. Funnel and source metrics use application-created dates; time-to-hire is calculated only among applications with a recorded hire event.</p><div class="workspace-stats"><article class="workspace-stat"><span class="workspace-stat-label">Reached interview</span><strong class="workspace-stat-value">${report.conversion.interviewRate}%</strong><span class="workspace-stat-note">${report.conversion.reachedInterview} applicant(s)</span></article><article class="workspace-stat"><span class="workspace-stat-label">Hiring rate</span><strong class="workspace-stat-value">${report.conversion.hireRate}%</strong><span class="workspace-stat-note">${report.conversion.hired} recorded hire(s)</span></article><article class="workspace-stat"><span class="workspace-stat-label">Average time to hire</span><strong class="workspace-stat-value">${report.timeToHire.averageDays == null ? "—" : `${report.timeToHire.averageDays} days`}</strong><span class="workspace-stat-note">Median: ${report.timeToHire.medianDays == null ? "—" : `${report.timeToHire.medianDays} days`}</span></article></div></section><section class="workspace-panel"><h2>Funnel stages</h2>${report.funnel.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Stage</th><th>Applicants reaching stage</th><th>Share of applicants</th></tr></thead><tbody>${report.funnel.map((item) => `<tr><td>${escapeHtml(applicationStatusLabel(item.status))}</td><td>${item.count}</td><td>${item.percentOfApplicants}%</td></tr>`).join("")}</tbody></table></div>` : '<p>No application activity in this range.</p>'}</section><section class="workspace-panel"><h2>Recruiter workload</h2>${report.recruiterWorkload.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Recruiter</th><th>Assigned</th><th>Open</th><th>Hired</th></tr></thead><tbody>${report.recruiterWorkload.map((item) => `<tr><td>${escapeHtml(item.recruiter)}</td><td>${item.assignedCount}</td><td>${item.openCount}</td><td>${item.hiredCount}</td></tr>`).join("")}</tbody></table></div>` : '<p>No recruiter assignments in this range.</p>'}</section><section class="workspace-panel"><h2>Interview outcomes</h2>${report.interviewOutcomes.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Interview status</th><th>Candidate response</th><th>Count</th></tr></thead><tbody>${report.interviewOutcomes.map((item) => `<tr><td>${escapeHtml(item.status)}</td><td>${escapeHtml(item.candidateResponse.replace(/_/g, " "))}</td><td>${item.count}</td></tr>`).join("")}</tbody></table></div>` : '<p>No interviews in this range.</p>'}</section>`;
             const sourcePerformancePanel = report.sourcePerformance.length
               ? `<section class="workspace-panel"><h2>Applicant source performance</h2><p class="workspace-muted">Top 100 source, medium and campaign combinations. Missing tracking is grouped as unknown.</p><div class="table-wrap"><table class="employer-table"><thead><tr><th>Source</th><th>Medium</th><th>Campaign</th><th>Applicants</th><th>Interview rate</th><th>Hires</th><th>Hire rate</th><th>Average days to hire</th></tr></thead><tbody>${report.sourcePerformance.map((item) => `<tr><td>${escapeHtml(item.source)}</td><td>${escapeHtml(item.medium)}</td><td>${escapeHtml(item.campaign)}</td><td>${item.applicants}</td><td>${item.interviewRate}%</td><td>${item.hires}</td><td>${item.hireRate}%</td><td>${item.averageDaysToHire == null ? "—" : item.averageDaysToHire}</td></tr>`).join("")}</tbody></table></div></section>`
               : '<section class="workspace-panel"><h2>Applicant source performance</h2><p>No application activity in this range.</p></section>';
@@ -6006,8 +6236,23 @@
               "beforeend",
               sourcePerformancePanel,
             );
+            if (report.sourceCoverage) {
+              profileContent.insertAdjacentHTML(
+                "beforeend",
+                `<section class="workspace-panel"><h2>Attribution coverage</h2><p>${report.sourceCoverage.trackedApplicants} tracked applicant(s) · ${report.sourceCoverage.unknownApplicants} unknown-source applicant(s).</p></section>`,
+              );
+            }
+            if (report.evaluatorFeedback) {
+              profileContent.insertAdjacentHTML(
+                "beforeend",
+                `<section class="workspace-panel"><h2>Evaluator feedback</h2><p>${report.evaluatorFeedback.completedEvaluations} evaluation(s) across ${report.evaluatorFeedback.interviewsWithFeedback} interview(s).</p><p>Average scores: Skills ${report.evaluatorFeedback.averageSkills ?? "—"} · Experience ${report.evaluatorFeedback.averageExperience ?? "—"} · Communication ${report.evaluatorFeedback.averageCommunication ?? "—"} · Role fit ${report.evaluatorFeedback.averageRoleFit ?? "—"}</p><p>Recommendations: Strong yes ${report.evaluatorFeedback.recommendations.strongYes} · Yes ${report.evaluatorFeedback.recommendations.yes} · Maybe ${report.evaluatorFeedback.recommendations.maybe} · No ${report.evaluatorFeedback.recommendations.no}</p></section>`,
+              );
+            }
           } catch (error) {
-            profileContent.innerHTML = `<div class="workspace-notice error" role="alert">Hiring report could not be loaded: ${escapeHtml(displayAuthError(error))}</div>`;
+            profileContent.innerHTML = `<div class="workspace-notice error" role="alert">Hiring report could not be loaded: ${escapeHtml(displayAuthError(error))} <button class="button button-light" type="button" data-retry-hiring-report>Try again</button></div>`;
+            profileContent
+              .querySelector("[data-retry-hiring-report]")
+              ?.addEventListener("click", () => loadEmployerHiringReports(filters));
           }
       }
 
@@ -6022,7 +6267,7 @@
             page: String(page),
             limit: "20",
           });
-          profileContent.innerHTML = `${workspaceHeading("Employer workspace", "Discover candidates", "Search profiles candidates have explicitly made discoverable to approved recruiters.")}<section class="workspace-panel"><form id="employer-candidate-search" class="results-searchbar" role="search"><input name="query" type="search" maxlength="500" placeholder='Boolean search: Python AND ("data engineer" OR analyst)' aria-label="Boolean candidate search" value="${escapeHtml(query)}"><input name="name" type="text" maxlength="100" placeholder="Name this search to save it" aria-label="Saved search name"><label><input name="shareWithTeam" type="checkbox"> Share saved search with my company team</label><button class="button button-dark" type="submit" value="search">Search candidates</button><button class="button" type="submit" value="save">Save search</button><button class="button" type="submit" value="update" hidden>Update saved search</button><button class="button" type="button" data-cancel-candidate-search-edit hidden>Cancel edit</button></form><p class="workspace-muted">Use AND, OR, NOT and parentheses. Quoted phrases and resume text are searchable only when a candidate has enabled recruiter resume access. Adjacent terms are combined with AND.</p><div id="employer-saved-searches"><p class="workspace-muted">Loading saved searches…</p></div><div id="employer-candidate-results"><div class="workspace-notice">Loading discoverable profiles…</div></div></section>`;
+          profileContent.innerHTML = `${workspaceHeading("Employer workspace", "Discover candidates", "Search profiles candidates have explicitly made discoverable to approved recruiters.")}<section class="workspace-panel"><form id="employer-candidate-search" class="results-searchbar" role="search"><input name="query" type="search" maxlength="500" placeholder='Boolean search: Python AND ("data engineer" OR analyst)' aria-label="Boolean candidate search" value="${escapeHtml(query)}"><input name="name" type="text" maxlength="100" placeholder="Name this search to save it" aria-label="Saved search name"><label><input name="shareWithTeam" type="checkbox"> Share saved search with my company team</label><button class="button button-dark" type="submit" value="search">Search candidates</button><button class="button" type="submit" value="save">Save search</button><button class="button" type="submit" value="update" hidden>Update saved search</button><button class="button" type="button" data-cancel-candidate-search-edit hidden>Cancel edit</button></form><p class="workspace-muted">Use AND, OR, NOT and parentheses. Phrase matching uses double quotes. Adjacent terms are combined with AND. Resume text is searchable only when a candidate has enabled recruiter resume access.</p><div id="employer-saved-searches"><p class="workspace-muted">Loading saved searches…</p></div><div id="employer-candidate-results"><div class="workspace-notice">Loading discoverable profiles…</div></div></section>`;
           let savedSearchError = null;
           try {
             const [response, savedSearches] = await Promise.all([
@@ -6041,7 +6286,7 @@
             savedSearchContainer.innerHTML = savedSearchError
               ? `<p class="workspace-notice error" role="alert">Saved searches are unavailable: ${escapeHtml(displayAuthError(savedSearchError))}</p>`
               : Array.isArray(savedSearches) && savedSearches.length
-                ? `<div class="workspace-action-list">${savedSearches.map((search) => `<article class="workspace-action"><span><strong>${escapeHtml(search.name)}</strong> ${search.isShared ? '<span class="employer-pill">Team</span>' : ""}<br><small>${escapeHtml(search.query)}</small></span><span><button class="button" type="button" data-run-candidate-search="${escapeHtml(search.query)}">Run</button> ${search.userId === authState.user?.id ? `<button class="button" type="button" data-edit-candidate-search="${search.id}" data-name="${escapeHtml(search.name)}" data-query="${escapeHtml(search.query)}" data-shared="${search.isShared ? "true" : "false"}">Edit</button> <button class="button" type="button" data-delete-candidate-search="${search.id}">Delete</button>` : ""}</span></article>`).join("")}</div>`
+                ? `<div class="workspace-action-list">${savedSearches.filter((search) => search.viewType !== "applicant").map((search) => `<article class="workspace-action"><span><strong>${escapeHtml(search.name)}</strong> ${search.isShared ? '<span class="employer-pill">Team</span>' : ""}<br><small>${escapeHtml(search.query)}</small></span><span><button class="button" type="button" data-run-candidate-search="${escapeHtml(search.query)}">Run</button> ${search.userId === authState.user?.id ? `<button class="button" type="button" data-edit-candidate-search="${search.id}" data-name="${escapeHtml(search.name)}" data-query="${escapeHtml(search.query)}" data-shared="${search.isShared ? "true" : "false"}">Edit</button> <button class="button" type="button" data-delete-candidate-search="${search.id}">Delete</button>` : ""}</span></article>`).join("")}</div>`
                 : '<p class="workspace-muted">No saved searches yet.</p>';
             const items = Array.isArray(result.items) ? result.items : [];
             const pageCount = Math.max(
@@ -6051,15 +6296,23 @@
             const results = profileContent.querySelector(
               "#employer-candidate-results",
             );
+            const searchNotice = result.searchIndexFallback
+              ? '<p class="workspace-muted" role="status">Search index unavailable or stale; results are checked against the primary candidate database.</p>'
+              : "";
             results.innerHTML = items.length
-              ? `<p class="workspace-muted">Monthly resume unlocks: ${result.resumeCredits.used}/${result.resumeCredits.monthlyLimit} used · ${result.resumeCredits.remaining} remaining. Each candidate unlock uses one credit per month and is audited.</p><div class="workspace-action-list">${items.map((candidate) => `<article class="workspace-action"><span><strong>${escapeHtml(candidate.displayName)}</strong>${candidate.profileBoosted ? ' <span class="employer-pill">Profile boost</span>' : ""}${candidate.headline ? `<br><small>${escapeHtml(candidate.headline)}</small>` : ""}<br><small>${escapeHtml(candidate.location || "Location not provided")}</small><p>${escapeHtml(candidate.summary || "")}</p><small>${escapeHtml((candidate.skills || []).join(" · "))}</small>${candidate.certifications?.length ? `<p>${escapeHtml(candidate.certifications.map((certification) => certification.name).join(" · "))}</p>` : ""}<details><summary>Report this profile</summary><form class="employer-inline-form" data-report-target="user" data-report-id="${escapeHtml(candidate.candidateId)}"><label>Reason<select name="reason" required><option value="misleading">Misleading information</option><option value="spam">Spam or abuse</option><option value="discriminatory">Discriminatory conduct</option><option value="inaccurate">Inaccurate profile</option><option value="other">Other concern</option></select></label><label>Additional details <span>(optional)</span><textarea name="details" maxlength="2000" rows="2"></textarea></label><p role="status" aria-live="polite"></p><button class="button" type="submit">Send report</button></form></details></span><span>${candidate.email ? `<a href="mailto:${escapeHtml(candidate.email)}">${escapeHtml(candidate.email)}</a>${candidate.phone ? `<br>${escapeHtml(candidate.phone)}` : ""}` : "Contact not enabled"}<br>${candidate.resumeAccessAvailable ? (candidate.resumeAlreadyUnlocked || result.resumeCredits.remaining > 0 ? `<button class="button" type="button" data-unlock-candidate-resume="${candidate.candidateId}">${candidate.resumeAlreadyUnlocked ? "Open shared resume" : "Unlock resume"}</button>` : "Monthly resume credits used") : candidate.resumeScanStatus && candidate.resumeScanStatus !== "clean" ? candidate.resumeScanStatus === "infected" ? "Resume unavailable after security scan" : "Resume scan pending" : "Resume not shared"}</span></article>`).join("")}</div>${pageCount > 1 ? `<div class="employer-form-actions"><button class="button" type="button" data-candidate-directory-page="${page - 1}"${page <= 1 ? " disabled" : ""}>← Previous</button><span>Page ${page} of ${pageCount} · ${result.total} profiles</span><button class="button" type="button" data-candidate-directory-page="${page + 1}"${page >= pageCount ? " disabled" : ""}>Next →</button></div>` : ""}`
+              ? `${searchNotice}<p class="workspace-muted">Monthly resume unlocks: ${result.resumeCredits.used}/${result.resumeCredits.monthlyLimit} used · ${result.resumeCredits.remaining} remaining. Each candidate unlock uses one credit per month and is audited.</p><div class="workspace-action-list">${items.map((candidate) => `<article class="workspace-action"><span><strong>${escapeHtml(candidate.displayName)}</strong>${candidate.profileBoosted ? ' <span class="employer-pill">Profile boost</span>' : ""}${candidate.headline ? `<br><small>${escapeHtml(candidate.headline)}</small>` : ""}<br><small>${escapeHtml(candidate.location || "Location not provided")}</small><p>${escapeHtml(candidate.summary || "")}</p><small>${escapeHtml((candidate.skills || []).join(" · "))}</small>${candidate.certifications?.length ? `<p>${escapeHtml(candidate.certifications.map((certification) => certification.name).join(" · "))}</p>` : ""}<details><summary>Report this profile</summary><form class="employer-inline-form" data-report-target="user" data-report-id="${escapeHtml(candidate.candidateId)}"><label>Reason<select name="reason" required><option value="misleading">Misleading information</option><option value="spam">Spam or abuse</option><option value="discriminatory">Discriminatory conduct</option><option value="inaccurate">Inaccurate profile</option><option value="other">Other concern</option></select></label><label>Additional details <span>(optional)</span><textarea name="details" maxlength="2000" rows="2"></textarea></label><p role="status" aria-live="polite"></p><button class="button" type="submit">Send report</button></form></details></span><span>${candidate.email ? `<a href="mailto:${escapeHtml(candidate.email)}">${escapeHtml(candidate.email)}</a>${candidate.phone ? `<br>${escapeHtml(candidate.phone)}` : ""}` : "Contact not enabled"}<br>${candidate.resumeAccessAvailable ? (candidate.resumeAlreadyUnlocked || result.resumeCredits.remaining > 0 ? `<button class="button" type="button" data-unlock-candidate-resume="${candidate.candidateId}">${candidate.resumeAlreadyUnlocked ? "Open shared resume" : "Unlock resume"}</button>` : "Monthly resume credits used") : candidate.resumeScanStatus && candidate.resumeScanStatus !== "clean" ? candidate.resumeScanStatus === "infected" ? "Resume unavailable after security scan" : "Resume scan pending" : "Resume not shared"}</span></article>`).join("")}</div>${pageCount > 1 ? `<div class="employer-form-actions"><button class="button" type="button" data-candidate-directory-page="${page - 1}"${page <= 1 ? " disabled" : ""}>← Previous</button><span>Page ${page} of ${pageCount} · ${result.total} profiles</span><button class="button" type="button" data-candidate-directory-page="${page + 1}"${page >= pageCount ? " disabled" : ""}>Next →</button></div>` : ""}`
               : '<div class="empty-state"><h2>No discoverable candidates found</h2><p>Only candidates who opt in to recruiter visibility appear here. Try a broader search.</p></div>';
           } catch (error) {
             const results = profileContent.querySelector(
               "#employer-candidate-results",
             );
             if (results)
-              results.innerHTML = `<div class="workspace-notice error" role="alert">Candidate directory unavailable: ${escapeHtml(displayAuthError(error))}</div>`;
+              results.innerHTML = `<div class="workspace-notice error" role="alert">Candidate directory unavailable: ${escapeHtml(displayAuthError(error))} <button class="button button-light" type="button" data-retry-candidate-directory>Try again</button></div>`;
+              results
+                .querySelector("[data-retry-candidate-directory]")
+                ?.addEventListener("click", () =>
+                  loadEmployerCandidates(query, page),
+                );
           }
       }
 
@@ -6176,7 +6429,9 @@
             employerRequest(`/api/employer/billing?page=${page}`),
             employerRequest("/api/employer/dashboard"),
             employerRequest("/api/employer/commercial/products"),
-            employerRequest("/api/employer/commercial/orders"),
+            employerRequest(
+              `/api/employer/commercial/orders?page=${page}`,
+            ),
             employerRequest("/api/employer/commercial/requests"),
             employerRequest("/api/employer/jobs?limit=100"),
           ]);
@@ -6184,7 +6439,7 @@
             billing,
             dashboard,
             commercialCatalog,
-            commercialOrders,
+            commercialOrdersPayload,
             commercialRequests,
             employerJobs,
           ] = await Promise.all([
@@ -6197,41 +6452,46 @@
           ]);
           if (
             !Array.isArray(commercialCatalog.products) ||
-            !Array.isArray(commercialOrders) ||
+            (!Array.isArray(commercialOrdersPayload.items) &&
+              !Array.isArray(commercialOrdersPayload)) ||
             !Array.isArray(commercialRequests) ||
             !Array.isArray(employerJobs.items)
           )
             throw new Error("The commercial services returned an unexpected response.");
           const commercialProducts = commercialCatalog.products;
+          const commercialOrders = Array.isArray(commercialOrdersPayload.items)
+            ? commercialOrdersPayload.items
+            : commercialOrdersPayload;
           const jobPostingProduct = commercialProducts.find((product) => product.key === "job-posting");
           const featuredProducts = commercialProducts.filter((product) => product.key.startsWith("featured-"));
-          const approvedUnpublishedJobs = employerJobs.items.filter((job) => job.moderationStatus === "approved" && !job.isActive);
+          const approvedUnpublishedJobs = employerJobs.items.filter((job) => job.moderationStatus === "approved" && !job.isActive && !job.paidPostingOrderId);
           const activeEmployerJobs = employerJobs.items.filter((job) => job.isActive);
-          const quotaReached = dashboard.metrics.activeJobs >= dashboard.limits.activeJobs;
+          const quotaReached = dashboard.limits.planJobsUsed >= dashboard.limits.activeJobs;
           profileContent.innerHTML = `${workspaceHeading("Plans & billing", "Choose the right hiring capacity", "Transparent limits for open jobs and company seats. Paid plans are billed monthly in INR through Razorpay.")}
           <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Current plan: ${escapeHtml(billing.current.planKey)}</h2><p>Status: ${escapeHtml(billing.current.status.replace(/_/g, " "))}${billing.current.currentPeriodEnd ? ` · Renews/ends ${escapeHtml(new Date(billing.current.currentPeriodEnd).toLocaleDateString())}` : ""}</p></div>${billing.current.canManage && billing.current.planKey !== "free" && billing.current.status !== "free" ? '<button class="button" type="button" data-cancel-subscription>Cancel at renewal</button>' : ""}</div>
             ${billing.current.pendingPlanKey ? `<p class="workspace-notice">Checkout for the ${escapeHtml(billing.current.pendingPlanKey)} plan is pending. Complete that checkout before starting another plan.</p>` : ""}
             ${billing.current.status === "cancel_pending" ? '<p class="workspace-notice">Cancellation is scheduled at the end of the current billing period. Your paid entitlements remain available until then.</p>' : ""}
-            <p>Usage: ${dashboard.metrics.activeJobs}/${dashboard.limits.activeJobs} active job(s), ${dashboard.limits.seats} seat(s) included. Subscription checkout is ${billing.checkoutReady ? "connected to Razorpay" : "not configured on this deployment"}.</p>
+            <p>Plan-funded job slots: ${dashboard.limits.planJobsUsed}/${dashboard.limits.activeJobs}; ${dashboard.metrics.paidPostingJobs} paid posting add-on(s) active. Team seats: ${dashboard.limits.seatsUsed}/${dashboard.limits.seats}. Subscription checkout is ${billing.checkoutReady ? "connected to Razorpay" : "not configured on this deployment"}.</p>
+            ${dashboard.limits.seatsOverLimit ? `<p class="workspace-notice">Your workspace has ${dashboard.limits.seatsOverLimit} seat(s) over the current plan limit. Existing members remain active; <a href="#dashboard/team">manage team members</a> before inviting more people.</p>` : ""}
             <p class="workspace-notice">If a subscription ends or its paid grace period expires, excess active jobs are closed automatically and are not republished after an upgrade. Review and close roles before cancelling or downgrading.</p>
             <p class="workspace-muted">Resume unlock credits reset at the start of each calendar month (Asia/Kolkata time) and do not roll over; this is separate from your subscription renewal date.</p>
           </section>
           <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>One-time hiring options</h2><p>Optional purchases are billed once in INR and do not renew. Promotion prices are per day; select dates before checkout.</p></div></div>
             ${!commercialCatalog.checkoutReady ? '<div class="workspace-notice">One-time checkout is unavailable until Razorpay credentials and the commercial payment webhook are configured.</div>' : ""}
-            ${jobPostingProduct ? `<div class="workspace-panel"><h3>One-time job posting · ${formatter.format(jobPostingProduct.amountInr)} INR</h3><p>Use this only when your recurring plan has no open-job capacity. The job must first pass moderation; payment is captured before it goes live.</p>${!approvedUnpublishedJobs.length ? '<p class="workspace-muted">No approved jobs are waiting for a paid posting slot.</p>' : `<label>Approved job<select id="commercial-job-posting-job">${approvedUnpublishedJobs.map((job) => `<option value="${job.id}">${escapeHtml(job.title)}</option>`).join("")}</select></label><button class="button button-dark" type="button" data-buy-commercial-job${!billing.current.canManage || !commercialCatalog.checkoutReady || !quotaReached ? " disabled" : ""}>Purchase one posting</button>${!quotaReached ? '<p class="workspace-muted">Your current plan has a free active-job slot; publish the approved job without an extra charge.</p>' : ""}`}</div>` : ""}
-            ${featuredProducts.length ? `<form id="commercial-featured-form" class="employer-form"><h3>Promote a published job</h3><label>Job<select name="jobId" required>${activeEmployerJobs.map((job) => `<option value="${job.id}">${escapeHtml(job.title)}</option>`).join("")}</select></label><label>Placement<select name="placementType" required>${featuredProducts.map((product) => `<option value="${escapeHtml(product.key.replace("featured-", "").replace("-day", ""))}" data-price="${product.amountInr}">${escapeHtml(product.name)} · ${formatter.format(product.amountInr)} INR/day</option>`).join("")}</select></label><label>Starts<input name="startsAt" type="datetime-local" required></label><label>Ends<input name="endsAt" type="datetime-local" required></label><p class="workspace-muted">Select a future window of 1–30 days. The checkout total is calculated from the configured daily price.</p><p id="commercial-featured-price" role="status" aria-live="polite">Choose a placement and date window to estimate the charge.</p><button class="button button-dark" type="submit"${!activeEmployerJobs.length || !billing.current.canManage || !commercialCatalog.checkoutReady ? " disabled" : ""}>Continue to secure checkout</button><span id="commercial-featured-status" role="status" aria-live="polite"></span></form>` : ""}
+            ${jobPostingProduct ? `<div class="workspace-panel"><h3>One-time job posting · ${formatter.format(jobPostingProduct.amountInr)} INR</h3><p>Use this only when your recurring plan has no open-job capacity. The job must first pass moderation; payment is captured before it goes live. A full refund revokes this posting entitlement and unpublishes the job.</p>${!approvedUnpublishedJobs.length ? '<p class="workspace-muted">No approved jobs are waiting for a paid posting slot.</p>' : `<label>Approved job<select id="commercial-job-posting-job">${approvedUnpublishedJobs.map((job) => `<option value="${job.id}">${escapeHtml(job.title)}</option>`).join("")}</select></label><button class="button button-dark" type="button" data-buy-commercial-job${!billing.current.canManage || !commercialCatalog.checkoutReady || !quotaReached ? " disabled" : ""}>Purchase one posting</button>${!quotaReached ? '<p class="workspace-muted">Your current plan has a free active-job slot; publish the approved job without an extra charge.</p>' : ""}`}</div>` : ""}
+            ${featuredProducts.length ? `<form id="commercial-featured-form" class="employer-form"><h3>Promote a published job</h3><label>Job<select name="jobId" required>${activeEmployerJobs.map((job) => `<option value="${job.id}">${escapeHtml(job.title)}</option>`).join("")}</select></label><label>Placement<select name="placementType" required>${featuredProducts.map((product) => `<option value="${escapeHtml(product.key.replace("featured-", "").replace("-day", ""))}" data-price="${product.amountInr}">${escapeHtml(product.name)} · ${formatter.format(product.amountInr)} INR/day</option>`).join("")}</select></label><label>Starts<input name="startsAt" type="datetime-local" required></label><label>Ends<input name="endsAt" type="datetime-local" required></label><p class="workspace-muted">Select a future window of 1–30 days. The checkout total is calculated from the configured daily price. Closing the job, shortening its deadline past a placement, or receiving a full refund cancels the affected promotion; no automatic refund is issued for job-side cancellations.</p><p id="commercial-featured-price" role="status" aria-live="polite">Choose a placement and date window to estimate the charge.</p><button class="button button-dark" type="submit"${!activeEmployerJobs.length || !billing.current.canManage || !commercialCatalog.checkoutReady ? " disabled" : ""}>Continue to secure checkout</button><span id="commercial-featured-status" role="status" aria-live="polite"></span></form>` : ""}
             ${!jobPostingProduct && !featuredProducts.length ? '<p class="workspace-muted">No one-time employer products are currently enabled.</p>' : ""}
           </section>
           <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Employer branding, agency, hiring and enterprise services</h2><p>Request a reviewed quote. These requests do not charge your account; accepting a quote records approval and our team will arrange delivery and payment terms.</p></div></div>
             <form id="employer-commercial-request-form" class="employer-form"><label>Service<select name="requestType" required><option value="employer_branding">Employer branding campaign</option><option value="agency_plan">Recruitment agency plan</option><option value="managed_hiring">Managed screening / hiring support</option><option value="enterprise_integration">Enterprise integrations (ATS / SSO / API)</option></select></label><label>Request title<input name="title" minlength="3" maxlength="160" required></label><label class="full">Requirements and expected scope<textarea name="details" minlength="20" maxlength="4000" required placeholder="Describe the outcomes, expected volume, timeline, locations and any integrations needed. Do not include candidate personal data or credentials."></textarea></label><div class="employer-form-actions full"><button class="button button-dark" type="submit">Request a quote</button><span id="commercial-request-status" role="status" aria-live="polite"></span></div></form>
             ${commercialRequests.length ? `<h3>Your commercial requests</h3><div class="workspace-action-list">${commercialRequests.map((request) => `<article class="workspace-action"><span><strong>${escapeHtml(request.title)} · ${escapeHtml(request.requestType.replaceAll("_", " "))}</strong><br><small>${escapeHtml(request.createdAt ? new Date(request.createdAt).toLocaleDateString() : "")} · ${escapeHtml(request.status.replaceAll("_", " "))}${request.quotedAmountInr == null ? "" : ` · Quote ${formatter.format(request.quotedAmountInr)} INR`}${request.quoteExpiresAt ? ` · Expires ${escapeHtml(new Date(request.quoteExpiresAt).toLocaleDateString())}` : ""}</small>${request.customerNote ? `<p>${escapeHtml(request.customerNote)}</p>` : ""}</span><span>${request.status === "quoted" ? `<button class="button button-dark" type="button" data-respond-commercial-request="${request.id}" data-commercial-request-status="accepted">Accept quote</button>` : ""}${["submitted","reviewing","quoted"].includes(request.status) ? `<button class="button" type="button" data-respond-commercial-request="${request.id}" data-commercial-request-status="cancelled">Cancel request</button>` : ""}</span></article>`).join("")}</div>` : '<p class="workspace-muted">No commercial service requests yet.</p>'}
           </section>
-          <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>One-time order history</h2><p>Captured payments and fulfillment state; an action-required status means support must review the purchase.</p></div></div>${commercialOrders.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Purchased</th><th>Item</th><th>Amount</th><th>Payment</th><th>Fulfillment</th><th>Invoice</th></tr></thead><tbody>${commercialOrders.map((order) => `<tr><td>${escapeHtml(order.createdAt ? new Date(order.createdAt).toLocaleDateString() : "")}</td><td>${escapeHtml(order.productName)}${order.startsAt ? `<br><small>${escapeHtml(new Date(order.startsAt).toLocaleString())} – ${escapeHtml(new Date(order.endsAt).toLocaleString())}</small>` : ""}</td><td>${formatter.format(order.amountInr)} ${escapeHtml(order.currency)}</td><td>${escapeHtml(order.paymentStatus)}</td><td>${order.status === "fulfilling" ? "processing fulfillment" : escapeHtml(order.status.replaceAll("_", " "))}${order.fulfillmentNote ? `<br><small>${escapeHtml(order.fulfillmentNote)}</small>` : ""}</td><td>${order.invoiceAvailable ? `<button class="button" type="button" data-view-commercial-invoice="${order.id}">View invoice</button>` : "Not available"}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty-state"><p>No one-time employer orders have been placed.</p></div>'}<p id="commercial-order-status" role="status" aria-live="polite"></p></section>
+          <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>One-time order history</h2><p>Captured payments and fulfillment state; an action-required status means support must review the purchase.</p></div></div>${commercialOrders.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Purchased</th><th>Item</th><th>Amount</th><th>Payment</th><th>Fulfillment</th><th>Invoice</th></tr></thead><tbody>${commercialOrders.map((order) => `<tr><td>${escapeHtml(order.createdAt ? new Date(order.createdAt).toLocaleDateString() : "")}</td><td>${escapeHtml(order.productName)}${order.startsAt ? `<br><small>${escapeHtml(new Date(order.startsAt).toLocaleString())} – ${escapeHtml(new Date(order.endsAt).toLocaleString())}</small>` : ""}</td><td>${formatter.format(order.amountInr)} ${escapeHtml(order.currency)}</td><td>${escapeHtml(order.paymentStatus)}${order.refundState === "fully_refunded" ? '<br><small>Fully refunded; entitlement revoked</small>' : order.refundState === "partially_refunded" ? `<br><small>Partially refunded · ${formatter.format(order.refundedInr)} INR</small>` : ""}</td><td>${order.status === "fulfilling" ? "processing fulfillment" : escapeHtml(order.status.replaceAll("_", " "))}${order.fulfillmentNote ? `<br><small>${escapeHtml(order.fulfillmentNote)}</small>` : ""}</td><td>${order.invoiceAvailable ? `<button class="button" type="button" data-view-commercial-invoice="${order.id}">View invoice</button>` : "Not available"}</td></tr>`).join("")}</tbody></table></div>${commercialOrdersPayload.maxPage > 1 ? `<div class="employer-form-actions"><button class="button" type="button" data-commercial-orders-page="${commercialOrdersPayload.page - 1}"${commercialOrdersPayload.page <= 1 ? " disabled" : ""}>Previous</button><span>Page ${commercialOrdersPayload.page} of ${commercialOrdersPayload.maxPage}</span><button class="button" type="button" data-commercial-orders-page="${commercialOrdersPayload.page + 1}"${commercialOrdersPayload.page >= commercialOrdersPayload.maxPage ? " disabled" : ""}>Next</button></div>` : ""}` : '<div class="empty-state"><p>No one-time employer orders have been placed.</p></div>'}<p id="commercial-order-status" role="status" aria-live="polite"></p></section>
           <section class="employer-plan-grid">${billing.plans.map((plan) => `<article class="employer-plan${billing.current.planKey === plan.key ? " current" : ""}"><h3>${escapeHtml(plan.name)}</h3><strong>${plan.key === "free" ? "Free" : plan.amountInr == null ? "Price not set" : `₹${formatter.format(plan.amountInr)} / month`}</strong><p>For teams that need ${plan.activeJobs} active job(s) and ${plan.seats} seat(s).</p><ul><li>${plan.activeJobs} active published roles</li><li>${plan.seats} team seats</li><li>${plan.resumeCredits} resume unlock credits per month</li><li>Company hiring pipeline</li><li>Candidate notes, tags & interviews</li></ul>${plan.key === "free" ? '<span class="employer-pill">Included</span>' : billing.current.planKey === plan.key ? '<span class="employer-pill">Current plan</span>' : `<button class="button button-dark" type="button" data-start-subscription="${plan.key}"${billing.current.canManage && billing.checkoutReady && plan.razorpayPlanId && Number.isFinite(plan.amountInr) && plan.amountInr > 0 ? "" : " disabled"}>Choose ${escapeHtml(plan.name)}</button>`}</article>`).join("")}</section>
           ${!billing.current.canManage ? '<div class="workspace-notice">Only the company owner or billing role can change subscription settings.</div>' : ""}
           ${!billing.checkoutReady || billing.plans.some((plan) => plan.key !== "free" && !plan.razorpayPlanId) ? '<div class="workspace-notice">Configure Razorpay API credentials, matching monthly INR plan IDs and prices, seller invoice details in Razorpay, and a verified webhook secret before enabling live subscriptions. No payment credentials belong in frontend code.</div>' : ""}
           ${billing.current.canManage ? `<section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Billing details</h2><p>These details are saved with your company workspace for billing records.</p></div></div><form id="employer-billing-profile" class="employer-inline-form"><label>Legal / invoice name<input name="legalName" maxlength="180" minlength="2" value="${escapeHtml(billing.billingProfile.legalName || "")}"></label><label>Billing email<input name="email" type="email" maxlength="254" value="${escapeHtml(billing.billingProfile.email || "")}"></label><label>Tax ID / GSTIN<input name="taxId" maxlength="30" value="${escapeHtml(billing.billingProfile.taxId || "")}"></label><label>Billing address<textarea name="address" maxlength="4000">${escapeHtml(billing.billingProfile.address || "")}</textarea></label><button class="button button-dark" type="submit">Save billing details</button><span id="billing-profile-status" role="status" aria-live="polite"></span></form></section>
-          <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Payment history</h2><p>Invoices are provided by Razorpay when available.</p></div></div>${billing.payments.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Paid</th><th>Plan</th><th>Amount</th><th>Invoice</th></tr></thead><tbody>${billing.payments.map((payment) => `<tr><td>${escapeHtml(new Date(payment.paidAt).toLocaleDateString())}</td><td>${escapeHtml(payment.planKey || "Subscription")}</td><td>${escapeHtml(formatEmployerAmount(payment.amount, payment.currency))}</td><td>${payment.invoiceId ? `<button class="button" type="button" data-view-invoice="${payment.id}">View invoice</button>` : "Not available"}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty-state"><p>No subscription payments recorded yet.</p></div>'}${billing.paymentHistory.total > billing.paymentHistory.limit ? `<div class="employer-form-actions"><button class="button" type="button" data-employer-billing-page="${billing.paymentHistory.page - 1}"${billing.paymentHistory.page <= 1 ? " disabled" : ""}>← Previous</button><span>Page ${billing.paymentHistory.page} of ${Math.ceil(billing.paymentHistory.total / billing.paymentHistory.limit)} · ${billing.paymentHistory.total} payments</span><button class="button" type="button" data-employer-billing-page="${billing.paymentHistory.page + 1}"${billing.paymentHistory.page * billing.paymentHistory.limit >= billing.paymentHistory.total ? " disabled" : ""}>Next →</button></div>` : ""}<p id="billing-invoice-status" role="status" aria-live="polite"></p></section>` : ""}`;
+          <section class="workspace-panel"><div class="workspace-panel-head"><div><h2>Payment history</h2><p>Invoices are provided by Razorpay when available.</p></div></div>${billing.payments.length ? `<div class="table-wrap"><table class="employer-table"><thead><tr><th>Paid</th><th>Plan</th><th>Amount</th><th>Payment</th><th>Invoice</th></tr></thead><tbody>${billing.payments.map((payment) => `<tr><td>${escapeHtml(new Date(payment.paidAt).toLocaleDateString())}</td><td>${escapeHtml(payment.planKey || "Subscription")}</td><td>${escapeHtml(formatEmployerAmount(payment.amount, payment.currency))}${Number(payment.refundedPaise || 0) ? `<br><small>Refunded ${escapeHtml(formatEmployerAmount((Number(payment.refundedPaise) / 100).toFixed(2), payment.currency))}</small>` : ""}</td><td>${escapeHtml(payment.paymentReference || "—")}</td><td>${payment.invoiceId ? `<button class="button" type="button" data-view-invoice="${payment.id}">View invoice</button>` : "Not available"}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty-state"><p>No subscription payments recorded yet.</p></div>'}${billing.paymentHistory.total > billing.paymentHistory.limit ? `<div class="employer-form-actions"><button class="button" type="button" data-employer-billing-page="${billing.paymentHistory.page - 1}"${billing.paymentHistory.page <= 1 ? " disabled" : ""}>← Previous</button><span>Page ${billing.paymentHistory.page} of ${Math.ceil(billing.paymentHistory.total / billing.paymentHistory.limit)} · ${billing.paymentHistory.total} payments</span><button class="button" type="button" data-employer-billing-page="${billing.paymentHistory.page + 1}"${billing.paymentHistory.page * billing.paymentHistory.limit >= billing.paymentHistory.total ? " disabled" : ""}>Next →</button></div>` : ""}<p id="billing-invoice-status" role="status" aria-live="polite"></p></section>` : ""}`;
           if (billing.current.status === "cancel_pending")
             profileContent.querySelector("[data-cancel-subscription]")?.remove();
           if (billing.current.pendingPlanKey || billing.current.hasPaidSubscription) {
@@ -6420,7 +6680,7 @@
                 return;
               button.disabled = true;
               try {
-                await readAuthResponse(
+                const savedTag = await readAuthResponse(
                   await employerRequest(
                     `/api/employer/commercial/requests/${button.dataset.respondCommercialRequest}/respond`,
                     {
@@ -6464,6 +6724,13 @@
                 button.disabled = false;
               }
             });
+            profileContent
+              .querySelectorAll("[data-commercial-orders-page]")
+              .forEach((button) => {
+                button.addEventListener("click", () =>
+                  loadEmployerBilling(Number(button.dataset.commercialOrdersPage)),
+                );
+              });
           });
         } catch (error) {
           profileContent.innerHTML = `<div class="workspace-notice error">${escapeHtml(displayAuthError(error))}</div>`;
@@ -7404,6 +7671,16 @@
           sort: filters.sort || "newest",
         };
         filters = state.employerApplicantFilters;
+        const filterParams = new URLSearchParams();
+        for (const [key, value] of Object.entries(filters)) {
+          if (value && value !== "all") filterParams.set(key, value);
+        }
+        const baseHash = location.hash.split("?")[0];
+        history.replaceState(
+          null,
+          "",
+          `${baseHash}${filterParams.size ? `?${filterParams.toString()}` : ""}`,
+        );
         profileContent.innerHTML =
           '<div class="workspace-panel">Loading applicant pipeline…</div>';
         try {
@@ -7419,17 +7696,27 @@
           if (filters.from) params.set("from", filters.from);
           if (filters.to) params.set("to", filters.to);
           if (filters.sort) params.set("sort", filters.sort);
-          const [applicationsResponse, jobsResponse, teamResponse] =
+          const [applicationsResponse, jobsResponse, teamResponse, tagCatalogResponse, savedViewsResponse] =
             await Promise.all([
             employerRequest(`/api/employer/applications?${params}`),
             employerRequest("/api/employer/jobs"),
             employerRequest("/api/employer/team"),
+            employerRequest("/api/employer/application-tags"),
+            employerRequest("/api/employer/candidate-searches"),
           ]);
-          const [result, jobResult, teamMembers] = await Promise.all([
+          const [result, jobResult, teamMembers, tagCatalog, savedViews] = await Promise.all([
             readAuthResponse(applicationsResponse),
             readAuthResponse(jobsResponse),
             readAuthResponse(teamResponse),
+            readAuthResponse(tagCatalogResponse),
+            readAuthResponse(savedViewsResponse),
           ]);
+          const applicantViews = savedViews.filter(
+            (view) =>
+              view.viewType === "applicant" &&
+              view.filters &&
+              Object.keys(view.filters).length,
+          );
           state.employerApplicationStages = result.applicationStages;
           const applications = result.items;
           const scorecardCriteria = result.scorecardCriteria || [];
@@ -7445,21 +7732,29 @@
             (member) =>
               String(member.userId) === String(authState.user.id),
           );
+          const tagSuggestions = tagCatalog
+            .map((tag) => `<option value="${escapeHtml(tag.label)}">`)
+            .join("");
           const systemStages = ["offer", "offer_expired", "offer_accepted", "offer_declined", "hired", "withdrawal_requested", "withdrawn"];
           const filterStages = [...new Set([...result.applicationStages.map((stage) => stage.key), ...systemStages])];
           const bulkStages = [...new Set(result.applicationStages.flatMap((stage) => stage.transitions))];
           profileContent.innerHTML = `${workspaceHeading("Candidate pipeline", "Applicants", "Search, filter and collaborate on candidates across every company role.")}
           <section class="workspace-panel"><p class="workspace-muted">Hiring-team members with pipeline access can collaborate across this company’s applications. Assignment tracks ownership; use “My candidates” to focus on your queue.</p><form id="employer-applicant-filter" class="workspace-filter">
+            ${applicantViews.length ? `<label>Saved view<select data-applicant-view><option value="">Choose a saved view</option>${applicantViews.map((view) => `<option value="${escapeHtml(view.id)}">${escapeHtml(view.name)}</option>`).join("")}</select></label>` : ""}
             <input name="q" type="search" value="${escapeHtml(filters.q || "")}" placeholder="Search candidates or roles" aria-label="Search candidates or roles">
             <select name="status"><option value="all">All pipeline stages</option>${filterStages.map((status) => `<option value="${escapeHtml(status)}"${(filters.status || "all") === status ? " selected" : ""}>${escapeHtml(applicationStatusLabel(status))}</option>`).join("")}</select>
             <select name="jobId"><option value="">All jobs</option>${jobResult.items.map((job) => `<option value="${job.id}"${String(filters.jobId || "") === String(job.id) ? " selected" : ""}>${escapeHtml(job.title)}</option>`).join("")}</select>
             <select name="assignee"><option value="all"${(filters.assignee || "all") === "all" ? " selected" : ""}>All assignees</option><option value="mine"${filters.assignee === "mine" ? " selected" : ""}>My candidates</option><option value="unassigned"${filters.assignee === "unassigned" ? " selected" : ""}>Unassigned</option>${assignableMembers.map((member) => `<option value="${member.userId}"${String(filters.assignee || "") === String(member.userId) ? " selected" : ""}>${escapeHtml(member.displayName || member.email)}</option>`).join("")}</select>
-            <input name="tag" type="search" maxlength="40" value="${escapeHtml(filters.tag || "")}" placeholder="Filter by tag" aria-label="Filter by application tag">
+            <input name="tag" type="search" maxlength="40" list="employer-tag-suggestions" value="${escapeHtml(filters.tag || "")}" placeholder="Filter by tag" aria-label="Filter by application tag"><datalist id="employer-tag-suggestions">${tagSuggestions}</datalist>
             <label>Applied from <input name="from" type="date" value="${escapeHtml(filters.from || "")}"></label>
             <label>Applied to <input name="to" type="date" value="${escapeHtml(filters.to || "")}"></label>
             <select name="sort" aria-label="Sort applicants"><option value="newest"${(filters.sort || "newest") === "newest" ? " selected" : ""}>Newest first</option><option value="oldest"${filters.sort === "oldest" ? " selected" : ""}>Oldest first</option><option value="name"${filters.sort === "name" ? " selected" : ""}>Candidate name</option></select>
             <button class="button button-dark" type="submit">Apply filters</button>
+            <button class="button" type="reset">Clear filters</button>
+            <label>Save as<input name="viewName" maxlength="100" placeholder="Shortlist view"></label>
+            <button class="button" type="button" data-save-applicant-view>Save view</button>
           </form><p>${result.total} applicant(s) · page ${result.page} of ${Math.max(1, Math.ceil(result.total / result.limit))}</p>
+          ${result.stageCounts?.length ? `<p class="workspace-muted">Pipeline: ${result.stageCounts.map((entry) => `${escapeHtml(applicationStatusLabel(entry.status))} ${entry.count}`).join(" · ")}</p>` : ""}
           ${applications.length ? `<form id="employer-bulk-status-form" class="workspace-filter"><label>Update selected applicants <select name="status" required>${bulkStages.map((status) => `<option value="${escapeHtml(status)}">${escapeHtml(applicationStatusLabel(status))}</option>`).join("")}</select></label><label>Candidate note <input name="note" maxlength="500" placeholder="Optional status update"></label><button class="button button-dark" type="submit" disabled>Update selected</button><span id="bulk-status-selection" role="status">Select applicants on this page.</span></form>` : ""}
           <div id="employer-applications-list" class="application-list">${
             applications.length
@@ -7533,22 +7828,23 @@
                   </form>
                 </section>
                 ${application.resumeAvailable ? `<p><a class="text-link" href="#" data-open-private-file="/api/employer/applications/${application.id}/resume-url">Open ${escapeHtml(application.resumeFileName || "attached resume")}</a> · temporary private link is created when opened</p>` : application.resumeScanStatus ? `<p role="status">${application.resumeScanStatus === "infected" ? "The attached resume is unavailable after a security scan." : "The attached resume is temporarily unavailable while its security scan completes."}</p>` : "<p>No resume attached to this application.</p>"}
+                <details class="application-candidate-profile" data-application-history="${application.id}"><summary>Team note & tag activity</summary><p class="workspace-muted">Loading audit history…</p></details>
                 ${application.documents?.length ? `<section class="application-candidate-profile"><h3>Application documents</h3><ul>${application.documents.map((document) => `<li>${escapeHtml(document.label)} · ${document.scanStatus === "clean" ? `<a href="#" data-open-private-file="/api/employer/applications/${application.id}/documents/${document.id}/url">${escapeHtml(document.fileName)} · open temporary private link</a>` : `<span role="status">${document.scanStatus === "infected" ? "Unavailable after security scan" : document.scanStatus === "failed" ? "Unavailable; security scan needs administrator review" : "Security scan pending"}</span>`}</li>`).join("")}</ul></section>` : ""}
                 ${offer ? `<section class="application-candidate-profile"><h3>Offer · ${escapeHtml(offer.status)}</h3><p>${escapeHtml(offer.termsSummary)}</p><p>Expires ${escapeHtml(new Date(offer.expiresAt).toLocaleString())}</p></section>` : ""}
                 ${application.status === "offer_accepted" ? `<button class="button button-dark" type="button" data-mark-hired data-application-id="${application.id}">Confirm candidate hired</button>` : ""}
                 ${application.status === "withdrawal_requested" ? `<section class="application-candidate-profile"><h3>Candidate requested withdrawal</h3><p>Confirm or decline this request. A declined request restores the prior pipeline stage.</p><button class="button button-dark" type="button" data-resolve-withdrawal="approve" data-application-id="${application.id}">Confirm withdrawal</button> <button class="button" type="button" data-resolve-withdrawal="decline" data-application-id="${application.id}">Decline request</button></section>` : ""}
                 <form class="employer-assignee-form employer-inline-form" data-application-id="${application.id}"><label>Assigned recruiter / reviewer <select name="assigneeUserId"><option value=""${assigneeUserId ? "" : " selected"}>Unassigned</option>${unavailableAssigneeOption}${assignableMembers.map((member) => `<option value="${member.userId}"${String(member.userId) === assigneeUserId ? " selected" : ""}>${escapeHtml(member.displayName || member.email)} · ${escapeHtml(member.role.replace(/_/g, " "))}</option>`).join("")}</select></label><button class="button" type="submit">Save assignment</button><p role="status" aria-live="polite"></p></form>
                 <div class="employer-tags">${application.tags.map((tag) => `<span>${escapeHtml(tag.label)} <button type="button" aria-label="Remove tag ${escapeHtml(tag.label)}" data-remove-application-tag="${tag.id}" data-application-id="${application.id}">×</button></span>`).join("")}</div>
-                ${application.internalNotes.length ? `<div class="employer-note-list">${application.internalNotes.map((note) => `<p>${escapeHtml(note.note)}<br><small>${escapeHtml(note.author)} · ${escapeHtml(new Date(note.createdAt).toLocaleString())}</small></p>`).join("")}</div>` : ""}
+                ${application.internalNotes.length ? `<div class="employer-note-list">${application.internalNotes.map((note) => `<p>${escapeHtml(note.note)}<br><small>${escapeHtml(note.author)} · ${escapeHtml(new Date(note.createdAt).toLocaleString())}${note.updatedAt ? ` · updated ${escapeHtml(new Date(note.updatedAt).toLocaleString())}` : ""}</small>${note.canManage ? ` <button class="button" type="button" data-edit-application-note="${note.id}" data-application-id="${application.id}">Edit</button> <button class="button" type="button" data-delete-application-note="${note.id}" data-application-id="${application.id}">Delete</button>` : ""}</p>`).join("")}</div>` : ""}
                 <ol class="application-timeline">${application.history.map((item) => `<li><strong>${item.fromStatus ? `${escapeHtml(applicationStatusLabel(item.fromStatus))} → ` : ""}${escapeHtml(applicationStatusLabel(item.toStatus))}</strong><span>${escapeHtml(new Date(item.createdAt).toLocaleString())}</span>${item.changedByName ? `<small>Recorded by ${escapeHtml(item.changedByName)}</small>` : ""}${item.note ? `<p>${escapeHtml(item.note)}</p>` : ""}</li>`).join("")}</ol>
-                <section class="application-candidate-profile"><h3>In-app messages with candidate</h3><p class="workspace-muted">Messages appear in the candidate’s portal and create an in-app notification; they do not send email.</p>${application.messageCount ? `<p>${application.messageCount} message(s) · <button class="button" type="button" data-load-application-messages="${application.id}" data-page="1">Load latest messages</button></p><div data-application-message-container="${application.id}"><div data-application-message-list></div></div>` : "<p>No messages yet.</p>"}<form class="employer-application-message-form employer-inline-form" data-application-id="${application.id}"><label>Send a message<textarea name="message" maxlength="5000" required></textarea></label><button class="button" type="submit">Send in-app message</button></form></section>
+                <section class="application-candidate-profile"><h3>In-app messages with candidate</h3><p class="workspace-muted">Messages appear in the candidate’s portal and create an in-app notification; they do not send email.</p>                ${application.messageCount ? `<p>${application.messageCount} message(s)${application.unreadMessageCount ? ` · <strong>${application.unreadMessageCount} unread</strong>` : ""} · <button class="button" type="button" data-load-application-messages="${application.id}" data-page="1">Load latest messages</button></p><div data-application-message-container="${application.id}"><div data-application-message-list></div></div>` : "<p>No messages yet.</p>"}<form class="employer-application-message-form employer-inline-form" data-application-id="${application.id}"><label>Send a message<textarea name="message" maxlength="5000" required></textarea></label><button class="button" type="submit">Send in-app message</button></form></section>
                 <form class="employer-application-status-form employer-inline-form" data-application-id="${application.id}">
                   <label>Status <select name="status" required>${statusOptions.map((status) => `<option value="${escapeHtml(status)}">${escapeHtml(applicationStatusLabel(status))}</option>`).join("")}</select></label>
                   <label>Candidate update note <input name="note" maxlength="500" type="text" placeholder="Optional note included in the status timeline"></label>
                   <button class="button button-dark" type="submit"${currentStatusIsTerminal ? " disabled" : ""}>Update status</button><p role="status" aria-live="polite"></p>
                 </form>
                 <form class="employer-note-form employer-inline-form" data-application-id="${application.id}"><label>Internal team note<textarea name="note" maxlength="5000" required placeholder="Private to your company team"></textarea></label><button class="button" type="submit">Add note</button></form>
-                <form class="employer-tag-form employer-inline-form" data-application-id="${application.id}"><label>Add a tag<input name="label" maxlength="40" required placeholder="e.g. strong portfolio"></label><button class="button" type="submit">Add tag</button></form>
+                <form class="employer-tag-form employer-inline-form" data-application-id="${application.id}"><label>Add a tag<input name="label" maxlength="40" list="employer-tag-suggestions" required placeholder="e.g. strong portfolio"></label><button class="button" type="submit">Add tag</button></form>
                 ${canAdvanceToInterview ? `<form class="employer-offer-form employer-inline-form" data-application-id="${application.id}"><h3>Send offer</h3><p class="workspace-muted">This creates an offer summary for the candidate to accept or decline. It does not generate a contract.</p><label>Offer details<textarea name="termsSummary" maxlength="5000" required placeholder="Summarize role, compensation, and other terms"></textarea></label><label>Response deadline<input name="expiresAt" type="datetime-local" required></label><button class="button button-dark" type="submit">Send offer</button></form>` : ""}
                 ${application.interviews?.length ? `<section class="application-candidate-profile"><h3>Interview rounds</h3>${application.interviews.map((interview) => {
                   const myFeedback = (interview.feedback || []).find(
@@ -7616,6 +7912,7 @@
               form.elements.recommendation.value =
                 ownFeedback.recommendation;
             form.elements.notes.value = ownFeedback.notes || "";
+            form.dataset.revision = String(ownFeedback.revision || 1);
           }
           profileContent.querySelector(
             "#employer-applicant-filter",
@@ -8183,6 +8480,34 @@
         }
       });
 
+      profileContent.addEventListener("toggle", async (event) => {
+        const details = event.target.closest(
+          "[data-application-history]",
+        );
+        if (!details?.open || details.dataset.loaded === "true") return;
+        details.dataset.loaded = "loading";
+        try {
+          const result = await readAuthResponse(
+            await employerRequest(
+              `/api/employer/applications/${encodeURIComponent(details.dataset.applicationHistory)}/activity`,
+            ),
+          );
+          details.querySelector("p").innerHTML = result.items.length
+            ? result.items
+                .map(
+                  (item) =>
+                    `<span><strong>${escapeHtml(item.action.replaceAll(".", " ").replaceAll("_", " "))}</strong>${item.actor?.displayName ? ` · ${escapeHtml(item.actor.displayName)}` : ""} · ${escapeHtml(new Date(item.createdAt).toLocaleString())}</span>`,
+                )
+                .join("<br>")
+            : "No note or tag activity yet.";
+          details.dataset.loaded = "true";
+        } catch (error) {
+          details.querySelector("p").textContent =
+            `History unavailable: ${displayAuthError(error)}`;
+          details.dataset.loaded = "false";
+        }
+      }, true);
+
       profileContent.addEventListener("submit", async (event) => {
         if (event.target.id === "employer-hiring-report-filters") {
           event.preventDefault();
@@ -8365,6 +8690,9 @@
           button.disabled = true;
           try {
             const data = new FormData(form);
+            const idempotencyKey =
+              form.dataset.idempotencyKey || crypto.randomUUID();
+            form.dataset.idempotencyKey = idempotencyKey;
             const result = await readAuthResponse(
               await employerRequest(
                 `/api/employer/applications/${encodeURIComponent(form.dataset.applicationId)}/messages`,
@@ -8373,6 +8701,7 @@
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     message: String(data.get("message") || "").trim(),
+                    idempotencyKey,
                   }),
                 },
               ),
@@ -8384,6 +8713,7 @@
             showToast(
               "In-app message sent; the candidate has been notified in their workspace.",
             );
+            delete form.dataset.idempotencyKey;
           } catch (error) {
             showToast(`Message could not be sent: ${displayAuthError(error)}`);
             button.disabled = false;
@@ -8478,24 +8808,52 @@
               new FormData(form).get("website") || "",
             ).trim();
             values.website = website || null;
-            const logoUrl = String(
-              new FormData(form).get("logoUrl") || "",
-            ).trim();
-            values.logoUrl = logoUrl || null;
-            await readAuthResponse(
+            const savedCompany = await readAuthResponse(
               await employerRequest("/api/employer/company", {
                 method: "PATCH",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(values),
               }),
             );
-            status.textContent = "Company profile saved.";
-            showToast("Company profile updated.");
+            status.textContent = savedCompany.verificationInvalidated
+              ? "Profile saved. Company verification must be requested again because its name or website changed."
+              : "Company profile saved.";
             await ensureEmployerOrganizations();
             setEmployerOrganizationSwitcher();
+            await loadEmployerCompany();
+            showToast(
+              savedCompany.verificationInvalidated
+                ? "Company profile updated. Verification must be requested again."
+                : "Company profile updated.",
+            );
           } catch (error) {
             status.textContent = displayAuthError(error);
           } finally {
+            button.disabled = false;
+          }
+          return;
+        }
+        if (event.target.id === "employer-company-logo-form") {
+          event.preventDefault();
+          const form = event.target;
+          if (!form.reportValidity()) return;
+          const button = form.querySelector('[type="submit"]');
+          const status = form.querySelector('[role="status"]');
+          button.disabled = true;
+          status.textContent = "";
+          try {
+            const data = new FormData();
+            data.append("file", form.querySelector('[name="file"]').files[0]);
+            await readAuthResponse(
+              await employerRequest("/api/employer/company/logo", {
+                method: "POST",
+                body: data,
+              }),
+            );
+            await loadEmployerCompany();
+            showToast("Company logo updated.");
+          } catch (error) {
+            status.textContent = displayAuthError(error);
             button.disabled = false;
           }
           return;
@@ -8508,16 +8866,50 @@
           const status = form.querySelector('[role="status"]');
           button.disabled = true;
           try {
-            const details = String(new FormData(form).get("details") || "").trim();
+            const data = new FormData(form);
+            const details = String(data.get("details") || "").trim();
             await readAuthResponse(
               await employerRequest("/api/employer/company/verification", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ details }),
+                body: JSON.stringify({
+                  legalName: String(data.get("legalName") || "").trim(),
+                  registrationNumber: String(
+                    data.get("registrationNumber") || "",
+                  ).trim(),
+                  jurisdiction: String(data.get("jurisdiction") || "").trim(),
+                  evidenceUrl: String(data.get("evidenceUrl") || "").trim(),
+                  details,
+                }),
               }),
             );
             await loadEmployerCompany();
             showToast("Company verification request submitted.");
+          } catch (error) {
+            status.textContent = displayAuthError(error);
+            button.disabled = false;
+          }
+          return;
+        }
+        if (event.target.id === "employer-company-verification-document-form") {
+          event.preventDefault();
+          const form = event.target;
+          if (!form.reportValidity()) return;
+          const button = form.querySelector('[type="submit"]');
+          const status = form.querySelector('[role="status"]');
+          button.disabled = true;
+          status.textContent = "";
+          try {
+            const data = new FormData();
+            data.append("file", form.querySelector('[name="file"]').files[0]);
+            await readAuthResponse(
+              await employerRequest(
+                "/api/employer/company/verification/documents",
+                { method: "POST", body: data },
+              ),
+            );
+            await loadEmployerCompany();
+            showToast("Verification document uploaded and scanned.");
           } catch (error) {
             status.textContent = displayAuthError(error);
             button.disabled = false;
@@ -8544,7 +8936,9 @@
                 body: JSON.stringify({ jobs }),
               }),
             );
-            showToast(`${result.total} job draft(s) imported.`);
+            showToast(
+              `${result.total} job draft(s) imported. Batch ${result.batchId || "completed"}.`,
+            );
             await loadEmployerJobs();
           } catch (error) {
             status.textContent = displayAuthError(error);
@@ -8650,12 +9044,21 @@
               },
             );
             const result = await readAuthResponse(response);
+            const saveMessage = jobId
+              ? result.reviewRequired
+                ? "Changes saved. The job was paused and submitted for administrator review."
+                : result.renewed && result.alertResult?.processingError
+                  ? "Deadline updated and the job is live again, but alert processing failed. Check Background jobs for status."
+                  : result.renewed
+                    ? `Job renewed and live again. ${result.alertResult?.queued || 0} matching job alert email(s) queued${result.alertResult?.failed ? `; ${result.alertResult.failed} could not be queued` : ""}.`
+                    : "Job changes saved."
+              : "Job draft created.";
             showToast(
-              jobId
-                ? result.reviewRequired
-                  ? "Changes saved. The job was paused and submitted for administrator review."
-                  : "Job changes saved."
-                : "Job draft created.",
+              `${saveMessage}${
+                result.cancelledFeaturedPlacements
+                  ? ` ${result.cancelledFeaturedPlacements} featured placement(s) were cancelled because the deadline changed; no automatic refund was issued.`
+                  : ""
+              }`,
             );
             await loadEmployerJobs();
           } catch (error) {
@@ -8740,6 +9143,7 @@
                       scores,
                       recommendation: data.get("recommendation"),
                       notes: String(data.get("notes") || "").trim(),
+                      revision: Number(form.dataset.revision || 1),
                     }),
                   },
                 ),
@@ -8810,7 +9214,11 @@
               ),
             );
             await loadEmployerApplicants();
-            showToast("Candidate tag added.");
+            showToast(
+              savedTag?.alreadyAdded
+                ? "That tag was already on this application."
+                : "Candidate tag added.",
+            );
           } catch (error) {
             showToast(`Tag was not saved: ${displayAuthError(error)}`);
             button.disabled = false;
@@ -8939,6 +9347,12 @@
           const form = event.target;
           const button = form.querySelector('[type="submit"]');
           const requestedStatus = form.elements.status.value;
+          const requestedNote = String(form.elements.note.value || "").trim();
+          if (requestedStatus === "rejected" && !requestedNote) {
+            showToast("Enter a rejection reason for the selected applicants.");
+            form.elements.note.focus();
+            return;
+          }
           const selected = [
             ...profileContent.querySelectorAll(
               "[data-bulk-application]:checked",
@@ -8958,7 +9372,7 @@
           }
           if (
             !window.confirm(
-              `Update ${eligible.length} selected applicant(s) to ${applicationStatusLabel(requestedStatus)}? Candidate notifications may be sent.`,
+              `${requestedStatus === "rejected" ? "Reject" : "Update"} ${eligible.length} selected applicant(s)${requestedStatus === "rejected" ? " and notify the candidates" : ` to ${applicationStatusLabel(requestedStatus)}`}?`,
             )
           ) {
             return;
@@ -9069,6 +9483,20 @@
           const form = event.target;
           const button = form.querySelector('[type="submit"]');
           const status = form.querySelector('[role="status"]');
+          const selectedStatus = form.elements.status.value;
+          const statusNote = String(
+            new FormData(form).get("note") || "",
+          ).trim();
+          if (selectedStatus === "rejected" && !statusNote) {
+            status.textContent = "Enter a rejection reason before rejecting.";
+            form.elements.note.focus();
+            return;
+          }
+          if (
+            selectedStatus === "rejected" &&
+            !window.confirm("Reject this application? The candidate will be notified.")
+          )
+            return;
           button.disabled = true;
           status.textContent = "";
           try {
@@ -9116,7 +9544,7 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   status: formData.get("status"),
-                  note: String(formData.get("note") || "").trim(),
+                  note: statusNote,
                 }),
               },
             );
@@ -9218,10 +9646,12 @@
                   `/api/employer/candidate-searches/${encodeURIComponent(searchId)}`,
                   {
                     method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       name,
                       query,
                       shareWithTeam: formData.get("shareWithTeam") === "on",
+                      viewType: "candidate",
                     }),
                   },
                 ),
@@ -9251,10 +9681,12 @@
               await readAuthResponse(
                 await employerRequest("/api/employer/candidate-searches", {
                   method: "POST",
+                  headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     name,
                     query,
                     shareWithTeam: formData.get("shareWithTeam") === "on",
+                    viewType: "candidate",
                   }),
                 }),
               );
@@ -9511,6 +9943,8 @@
           const csvCell = (value) => `"${String(value).replace(/"/g, '""')}"`;
           const rows = [
             ["Hiring report", "Value"],
+            ["Generated at", report.generatedAt || ""],
+            ["Job ID", report.filters.jobId || "All"],
             ["From", report.filters.from || "All"],
             ["To", report.filters.to || "All"],
             ["Applicants", report.conversion.applicants],
@@ -9518,6 +9952,7 @@
             ["Hire rate (%)", report.conversion.hireRate],
             ["Average days to hire", report.timeToHire.averageDays ?? ""],
             ["Median days to hire", report.timeToHire.medianDays ?? ""],
+            ["Time metric scope", "Among applications with a recorded hire event"],
             [],
             ["Funnel stage", "Count", "Percent of applicants"],
             ...report.funnel.map((item) => [
@@ -9783,6 +10218,123 @@
           }
           return;
         }
+        const removeCompanyLogo = event.target.closest(
+          "[data-remove-company-logo]",
+        );
+        if (removeCompanyLogo) {
+          removeCompanyLogo.disabled = true;
+          try {
+            await readAuthResponse(
+              await employerRequest("/api/employer/company/logo", {
+                method: "DELETE",
+              }),
+            );
+            await loadEmployerCompany();
+            showToast("Company logo removed.");
+          } catch (error) {
+            showToast(`Company logo could not be removed: ${displayAuthError(error)}`);
+            removeCompanyLogo.disabled = false;
+          }
+          return;
+        }
+        const removeVerificationDocument = event.target.closest(
+          "[data-remove-company-verification-document]",
+        );
+        if (removeVerificationDocument) {
+          const reviewed =
+            removeVerificationDocument.dataset.requestStatus !== "pending";
+          if (
+            !window.confirm(
+              reviewed
+                ? "Delete this retained evidence file? The review decision and history will remain."
+                : "Remove this verification document from the pending request?",
+            )
+          )
+            return;
+          removeVerificationDocument.disabled = true;
+          try {
+            await readAuthResponse(
+              await employerRequest(
+                `/api/employer/company/verification/documents/${encodeURIComponent(removeVerificationDocument.dataset.removeCompanyVerificationDocument)}`,
+                { method: "DELETE" },
+              ),
+            );
+            await loadEmployerCompany();
+            showToast("Verification document removed.");
+          } catch (error) {
+            showToast(
+              `Verification document could not be removed: ${displayAuthError(error)}`,
+            );
+            removeVerificationDocument.disabled = false;
+          }
+          return;
+        }
+        const employerJobHistory = event.target.closest(
+          "[data-employer-job-history]",
+        );
+        if (employerJobHistory) {
+          const panel = profileContent.querySelector("#employer-job-history");
+          const jobId = employerJobHistory.dataset.employerJobHistory;
+          const job = JSON.parse(
+            profileContent.querySelector("#employer-job-form").dataset.jobs,
+          ).find((item) => item.id === Number(jobId));
+          if (!job || !panel) return;
+          employerJobHistory.disabled = true;
+          panel.dataset.jobId = String(job.id);
+          panel.hidden = false;
+          panel.innerHTML = `<h2>History · ${escapeHtml(job.title)}</h2><p>Loading saved revisions…</p>`;
+          try {
+            const result = await readAuthResponse(
+              await employerRequest(
+                `/api/employer/jobs/${encodeURIComponent(jobId)}/revisions`,
+              ),
+            );
+            state.employerJobRevisions.set(Number(jobId), result.items);
+            panel.innerHTML = `<div class="workspace-panel-head"><div><h2>History · ${escapeHtml(job.title)}</h2><p>${result.total} saved revision(s)</p></div><button class="button" type="button" data-close-employer-job-history>Close history</button></div><p>Compare each revision with the previous snapshot. Loading a version fills the editor; saving it creates a new revision and still follows moderation.</p>${result.items.length ? jobRevisionDiffMarkup(result.items, true) : "<p>No saved revisions are available.</p>"}${result.total > result.items.length ? `<p>Showing the latest ${result.items.length} of ${result.total} revisions.</p>` : ""}`;
+          } catch (error) {
+            panel.innerHTML = `<h2>History · ${escapeHtml(job.title)}</h2><p class="workspace-notice error" role="alert">Job history could not be loaded: ${escapeHtml(displayAuthError(error))}</p>`;
+          } finally {
+            employerJobHistory.disabled = false;
+          }
+          return;
+        }
+        const closeEmployerJobHistory = event.target.closest(
+          "[data-close-employer-job-history]",
+        );
+        if (closeEmployerJobHistory) {
+          profileContent.querySelector("#employer-job-history").hidden = true;
+          return;
+        }
+        const loadJobRevision = event.target.closest(
+          "[data-load-job-revision]",
+        );
+        if (loadJobRevision) {
+          const panel = profileContent.querySelector("#employer-job-history");
+          const jobId = Number(panel.dataset.jobId);
+          const revisions = state.employerJobRevisions.get(jobId) || [];
+          const revision = revisions.find(
+            (item) =>
+              item.revisionNumber ===
+              Number(loadJobRevision.dataset.loadJobRevision),
+          );
+          const form = profileContent.querySelector("#employer-job-form");
+          const job = JSON.parse(form.dataset.jobs).find(
+            (item) => item.id === jobId,
+          );
+          if (!revision || !job) {
+            showToast("That saved job revision is no longer available.");
+            return;
+          }
+          populateEmployerJobForm(
+            form,
+            { ...job, ...revision.snapshot },
+            `Edit ${job.title} using revision ${revision.revisionNumber}`,
+          );
+          form.querySelector('[role="status"]').textContent =
+            "Saving these values creates a new revision; job status is not restored.";
+          panel.hidden = true;
+          return;
+        }
         const editEmployerJob = event.target.closest(
           "[data-edit-employer-job]",
         );
@@ -9796,65 +10348,7 @@
             showToast("That job could not be loaded for editing.");
             return;
           }
-          for (const field of ["category", "industry", "workplaceType", "employmentType"]) {
-            const select = form.elements[field];
-            if (job[field] && ![...select.options].some((option) => option.value === job[field]))
-              select.add(new Option(`${job[field]} · inactive`, job[field]));
-          }
-          form.elements.jobId.value = String(job.id);
-          for (const field of [
-            "title",
-            "location",
-            "category",
-            "industry",
-            "workplaceType",
-            "employmentType",
-            "salaryMin",
-            "salaryMax",
-            "salaryCurrency",
-            "salaryPeriod",
-            "numberOfOpenings",
-            "applicationDeadline",
-            "experience",
-            "skills",
-            "preferredSkills",
-            "description",
-            "applicationQuestions",
-            "requiredDocuments",
-          ]) {
-            form.elements[field].value =
-              field === "applicationQuestions"
-                ? (job.applicationQuestions || [])
-                    .map((question) => {
-                      const optional = question.required ? "" : "[optional] ";
-                      const prefix = question.eligibilityCheck
-                        ? "[eligibility] "
-                        : question.type === "yes_no"
-                          ? "[yes/no] "
-                          : question.type === "single_choice"
-                            ? `[choice:${(question.options || []).join("|")}] `
-                            : "";
-                      return `${optional}${prefix}${question.question}`;
-                    })
-                    .join("\n")
-                : field === "requiredDocuments"
-                  ? (job.requiredDocuments || [])
-                      .map(
-                        (document) =>
-                          `${document.required ? "" : "[optional] "}${document.label}`,
-                      )
-                      .join("\n")
-                  : field === "skills"
-                    ? (job.skills || []).join(", ")
-                    : field === "preferredSkills"
-                      ? (job.preferredSkills || []).join(", ")
-                    : (job[field] ?? "");
-          }
-          form.querySelector("#employer-job-form-title").textContent =
-            `Edit ${job.title}`;
-          form.querySelector('[type="submit"]').textContent =
-            "Save job changes";
-          form.scrollIntoView({ behavior: "smooth", block: "start" });
+          populateEmployerJobForm(form, job);
           return;
         }
         const publishJob = event.target.closest("[data-publish-employer-job]");
@@ -9876,10 +10370,18 @@
             await loadEmployerJobs();
             showToast(
               publishJob
-                ? result.reviewRequired
+                ? result.alreadyPublished
+                  ? "This job is already published; no additional alert emails were queued."
+                  : result.reviewRequired
                   ? "Job submitted for administrator review; it will be public after approval."
+                  : result.alertResult?.processingError
+                  ? "Job published, but job-alert processing failed. Check Background jobs for status."
                   : `Job published. ${result.alertResult?.queued || 0} matching job alert email(s) queued${result.alertResult?.failed ? `; ${result.alertResult.failed} could not be queued` : ""}.`
-                : "Job closed and removed from public search.",
+                : `Job closed and removed from public search.${
+                    result.cancelledFeaturedPlacements
+                      ? ` ${result.cancelledFeaturedPlacements} featured placement(s) were cancelled; no automatic refund was issued.`
+                      : ""
+                  }`,
             );
           } catch (error) {
             showToast(`Job status was not changed: ${displayAuthError(error)}`);
@@ -9926,6 +10428,8 @@
               page: String(page),
               limit: "25",
             });
+            if (page > 1 && container?.dataset.beforeId)
+              params.set("beforeId", container.dataset.beforeId);
             const result = await readAuthResponse(
               await employerRequest(
                 `/api/employer/applications/${encodeURIComponent(applicationId)}/messages?${params}`,
@@ -9944,6 +10448,7 @@
             else messageList.insertAdjacentHTML("afterbegin", markup);
             if (result.hasMore) {
               loadApplicationMessages.dataset.page = String(page + 1);
+              container.dataset.beforeId = String(result.nextBeforeId || "");
               loadApplicationMessages.textContent = "Load older messages";
               loadApplicationMessages.disabled = false;
             } else {
@@ -9985,7 +10490,10 @@
             const result = await readAuthResponse(
               await employerRequest(
                 `/api/employer/candidates/${encodeURIComponent(unlockCandidateResume.dataset.unlockCandidateResume)}/resume`,
-                { method: "POST" },
+                {
+                  method: "GET",
+                  headers: { Accept: "application/json" },
+                },
               ),
             );
             const resumeUrl = new URL(result.resumeUrl);
@@ -10092,6 +10600,99 @@
           }
           return;
         }
+        const saveApplicantView = event.target.closest(
+          "[data-save-applicant-view]",
+        );
+        if (saveApplicantView) {
+          const form = saveApplicantView.closest("#employer-applicant-filter");
+          const name = String(new FormData(form).get("viewName") || "").trim();
+          if (!name) {
+            showToast("Enter a name for this applicant view.");
+            form.elements.viewName.focus();
+            return;
+          }
+          saveApplicantView.disabled = true;
+          try {
+            const values = Object.fromEntries(
+              new FormData(form).entries(),
+            );
+            delete values.viewName;
+            await readAuthResponse(
+              await employerRequest("/api/employer/candidate-searches", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  name,
+                  query: "applicant pipeline",
+                  shareWithTeam: false,
+                  filters: values,
+                  viewType: "applicant",
+                }),
+              }),
+            );
+            showToast("Applicant filter view saved.");
+          } catch (error) {
+            showToast(`Applicant view could not be saved: ${displayAuthError(error)}`);
+          } finally {
+            saveApplicantView.disabled = false;
+          }
+          return;
+        }
+        const editNote = event.target.closest(
+          "[data-edit-application-note]",
+        );
+        if (editNote) {
+          const noteElement = editNote.closest("p");
+          const currentNote = noteElement?.childNodes[0]?.textContent || "";
+          const nextNote = window.prompt("Edit internal note", currentNote);
+          if (nextNote === null) return;
+          const note = nextNote.trim();
+          if (!note) {
+            showToast("A note cannot be blank.");
+            return;
+          }
+          editNote.disabled = true;
+          try {
+            await readAuthResponse(
+              await employerRequest(
+                `/api/employer/applications/${encodeURIComponent(editNote.dataset.applicationId)}/notes/${encodeURIComponent(editNote.dataset.editApplicationNote)}`,
+                {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ note }),
+                },
+              ),
+            );
+            await loadEmployerApplicants();
+            showToast("Internal note updated.");
+          } catch (error) {
+            showToast(`Note could not be updated: ${displayAuthError(error)}`);
+            editNote.disabled = false;
+          }
+          return;
+        }
+        const deleteNote = event.target.closest(
+          "[data-delete-application-note]",
+        );
+        if (deleteNote) {
+          if (!window.confirm("Delete this internal note?"))
+            return;
+          deleteNote.disabled = true;
+          try {
+            await readAuthResponse(
+              await employerRequest(
+                `/api/employer/applications/${encodeURIComponent(deleteNote.dataset.applicationId)}/notes/${encodeURIComponent(deleteNote.dataset.deleteApplicationNote)}`,
+                { method: "DELETE" },
+              ),
+            );
+            await loadEmployerApplicants();
+            showToast("Internal note deleted.");
+          } catch (error) {
+            showToast(`Note could not be deleted: ${displayAuthError(error)}`);
+            deleteNote.disabled = false;
+          }
+          return;
+        }
         const acceptInvite = event.target.closest("[data-accept-team-invite]");
         if (acceptInvite) {
           acceptInvite.disabled = true;
@@ -10120,6 +10721,38 @@
               `Invitation could not be accepted: ${displayAuthError(error)}`,
             );
             acceptInvite.disabled = false;
+          }
+          return;
+        }
+        const revokeInvite = event.target.closest(
+          "[data-revoke-team-invite]",
+        );
+        if (revokeInvite) {
+          if (
+            !window.confirm(
+              "Revoke this invitation? The existing invitation link will stop working.",
+            )
+          )
+            return;
+          revokeInvite.disabled = true;
+          try {
+            await readAuthResponse(
+              await employerRequest(
+                `/api/employer/team/${encodeURIComponent(revokeInvite.dataset.revokeTeamInvite)}`,
+                {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ role: "removed" }),
+                },
+              ),
+            );
+            await loadEmployerTeam();
+            showToast("Team invitation revoked.");
+          } catch (error) {
+            showToast(
+              `Invitation could not be revoked: ${displayAuthError(error)}`,
+            );
+            revokeInvite.disabled = false;
           }
           return;
         }

@@ -18,7 +18,10 @@ test("successful email resend shows an inbox confirmation and lets the user retr
   const html = publicAssets();
 
   assert.match(html, /<h2>Check your inbox<\/h2>/);
-  assert.match(html, /fresh link is on its way to <strong>\$\{escapeHtml\(email\)\}<\/strong>/);
+  assert.match(
+    html,
+    /fresh link is on its way to <strong>\$\{escapeHtml\(email\)\}<\/strong>/,
+  );
   assert.match(html, /Requesting another link invalidates earlier links/);
   assert.match(
     html,
@@ -52,9 +55,15 @@ test("candidate verification makes phone OTP optional and keeps the sign-in acti
   const html = publicAssets();
 
   assert.match(html, /authParams\.get\("phoneRequired"\) !== "0"/);
-  assert.match(html, /emailVerified && \(phoneVerified \|\| !phoneVerificationRequired\)/);
+  assert.match(
+    html,
+    /emailVerified && \(phoneVerified \|\| !phoneVerificationRequired\)/,
+  );
   assert.match(html, /Verification is optional; you can sign in now/);
-  assert.match(html, /phoneRequired=\$\{accountType === "employer" \? "1" : "0"\}/);
+  assert.match(
+    html,
+    /phoneRequired=\$\{accountType === "employer" \? "1" : "0"\}/,
+  );
   assert.match(html, /payload\.phoneVerificationRequired/);
   assert.match(html, /Leave your current number unchanged to verify it/);
 });
@@ -73,10 +82,39 @@ test("sign-in resumes at the server-reported verification step", () => {
   const html = publicAssets();
 
   assert.match(html, /if \(payload\.verificationRequired\)/);
-  assert.match(
-    html,
-    /verificationParams\.set\(\s*"emailVerified",\s*"1"\)/,
-  );
+  assert.match(html, /verificationParams\.set\(\s*"emailVerified",\s*"1"\)/);
   assert.match(html, /<h2>Resume verification<\/h2>/);
   assert.match(html, /completed steps won’t be requested again/);
+});
+
+test("employer signup checks public company matches without blocking registration", () => {
+  const html = publicAssets();
+
+  assert.match(html, /employer-company-match-status/);
+  assert.match(html, /\/api\/public-companies\/matches/);
+  assert.match(
+    html,
+    /ask its owner for an invitation instead of creating another workspace/,
+  );
+});
+
+test("company verification and branding use structured forms and uploads", () => {
+  const html = publicAssets();
+
+  assert.match(html, /name="registrationNumber"/);
+  assert.match(html, /name="jurisdiction"/);
+  assert.match(html, /name="evidenceUrl"/);
+  assert.match(html, /employer-company-verification-document-form/);
+  assert.match(html, /employer-company-logo-form/);
+  assert.match(html, /data-revoke-team-invite/);
+  assert.match(html, /Submit corrected details for review/);
+  assert.match(html, /Delete retained evidence/);
+});
+
+test("admin companies expose a guarded ownership recovery action", () => {
+  const html = readFileSync("public/admin/index.html", "utf8");
+
+  assert.match(html, /Recover ownership/);
+  assert.match(html, /ownership-candidates/);
+  assert.match(html, /The previous owner will become an admin/);
 });

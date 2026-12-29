@@ -88,7 +88,13 @@
     if (!rows.length) throw new Error("CSV file is empty.");
 
     const headers = rows[0].map((value) => value.trim());
-    if (new Set(headers).size !== headers.length) {
+    if (headers.some((header) => !header)) {
+      throw new Error("CSV contains an empty column name.");
+    }
+    const normalizedHeaders = headers.map((header) =>
+      header.normalize("NFKC").toLowerCase(),
+    );
+    if (new Set(normalizedHeaders).size !== normalizedHeaders.length) {
       throw new Error("CSV contains duplicate column names.");
     }
     const unknownHeaders = headers.filter((header) => !COLUMNS.includes(header));

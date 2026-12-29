@@ -9,6 +9,7 @@ const { User, UserRole } = require("../dist/users/user.entity.js");
 
 function createService() {
   const audits = [];
+  let userLookup;
   const user = {
     id: 8,
     email: "candidate@example.com",
@@ -23,7 +24,10 @@ function createService() {
     createdAt: new Date(),
   };
   const users = {
-    findOneBy: async () => user,
+    findOne: async (options) => {
+      userLookup = options;
+      return user;
+    },
     save: async (value) => value,
   };
   const manager = {
@@ -36,6 +40,7 @@ function createService() {
   };
   return {
     audits,
+    getUserLookup: () => userLookup,
     service: new AdminUsersService(
       { manager: { transaction: (callback) => callback(manager) } },
       { record: async (entry) => audits.push(entry) },
@@ -44,8 +49,8 @@ function createService() {
   };
 }
 
-test("admin account status changes require and audit a trimmed reason", async () => {
-  const { service, audits } = createService();
+test("admin account status changes lock the user and audit a trimmed reason", async () => {
+  const { service, audits, getUserLookup } = createService();
 
   await service.changeStatus(
     3,
@@ -59,6 +64,10 @@ test("admin account status changes require and audit a trimmed reason", async ()
   assert.equal(audits[0].action, "user.deactivated");
   assert.equal(audits[0].details.reason, "suspected account compromise");
   assert.equal(audits[0].ipAddress, "127.0.0.1");
+  assert.deepEqual(getUserLookup(), {
+    where: { id: 8 },
+    lock: { mode: "pessimistic_write" },
+  });
 });
 
 test("admin account status change rejects a missing reason before mutation", async () => {

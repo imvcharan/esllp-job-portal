@@ -12,11 +12,39 @@ type Token = {
 
 export function compileCandidateSearchQuery(query: string) {
   const tokens: Token[] = [];
+  let inQuote = false;
+  let escaped = false;
+  for (const character of query) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (character === "\\") escaped = true;
+    else if (character === '"') inQuote = !inQuote;
+  }
+  if (inQuote)
+    throw new BadRequestException("Close each quoted search phrase.");
+  if (escaped)
+    throw new BadRequestException("Complete each search escape.");
   const tokenPattern = /\(|\)|"(?:\\.|[^"\\])*"|\b(?:AND|OR|NOT)\b|[^\s()]+/gi;
+  let nestingDepth = 0;
+  let maximumDepth = 0;
   for (const match of query.matchAll(tokenPattern)) {
     const raw = match[0];
-    if (raw === "(") tokens.push({ kind: "left", value: raw });
-    else if (raw === ")") tokens.push({ kind: "right", value: raw });
+    if (raw === "(") {
+      nestingDepth += 1;
+      maximumDepth = Math.max(maximumDepth, nestingDepth);
+      if (maximumDepth > 10)
+        throw new BadRequestException(
+          "Boolean search expressions cannot be nested more than 10 levels.",
+        );
+      tokens.push({ kind: "left", value: raw });
+    } else if (raw === ")") {
+      nestingDepth -= 1;
+      if (nestingDepth < 0)
+        throw new BadRequestException("Check the Boolean search expression.");
+      tokens.push({ kind: "right", value: raw });
+    }
     else if (/^(AND|OR|NOT)$/i.test(raw))
       tokens.push({ kind: raw.toLowerCase() as Token["kind"], value: raw });
     else if (raw.startsWith('"')) {
@@ -27,6 +55,12 @@ export function compileCandidateSearchQuery(query: string) {
     } else tokens.push({ kind: "term", value: raw });
   }
   if (!tokens.length) return null;
+  if (nestingDepth !== 0)
+    throw new BadRequestException("Close each parenthesized search group.");
+  if (tokens.length > 80)
+    throw new BadRequestException(
+      "This Boolean search expression is too complex.",
+    );
   if (tokens.filter((token) => token.kind === "term").length > 20)
     throw new BadRequestException("Use no more than 20 search terms.");
 

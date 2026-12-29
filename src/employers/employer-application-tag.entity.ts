@@ -49,4 +49,7 @@ export class EmployerApplicationTag {
 
   @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt!: Date;
+
+  @Column({ name: "removed_at", type: "timestamptz", nullable: true })
+  removedAt!: Date | null;
 }

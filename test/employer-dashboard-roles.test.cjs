@@ -37,6 +37,7 @@ function createService(role) {
     seats: 10,
     resumeCredits: 1,
   });
+  service.members = { count: async () => 12 };
   service.notifications = { countBy: async () => 0 };
   return {
     service,
@@ -56,4 +57,7 @@ test("billing dashboard omits hiring pipeline metrics and application data", asy
   assert.equal(dashboard.metrics.totalApplicants, 0);
   assert.deepEqual(dashboard.metrics.pipeline, {});
   assert.deepEqual(dashboard.recentApplications, []);
+  assert.equal(dashboard.limits.seatsUsed, 12);
+  assert.equal(dashboard.limits.seatsOverLimit, 2);
+  assert.equal(dashboard.limits.planJobsUsed, 1);
 });

@@ -22,16 +22,19 @@ import {
 export class CreateJobDto {
   @IsString()
   @MinLength(2)
+  @Matches(/\S/)
   @MaxLength(160)
   title!: string;
 
   @IsString()
   @MinLength(2)
+  @Matches(/\S/)
   @MaxLength(120)
   company!: string;
 
   @IsString()
   @MinLength(2)
+  @Matches(/\S/)
   @MaxLength(120)
   location!: string;
 

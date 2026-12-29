@@ -24,7 +24,9 @@ import {
   DataSource,
   EntityManager,
   In,
+  Not,
   IsNull,
+  LessThan,
   MoreThan,
   QueryFailedError,
   Repository,
@@ -64,6 +66,8 @@ import {
 import { ResolveCandidateWithdrawalDto } from "../users/dto/resolve-candidate-withdrawal.dto";
 import { EmployerApplicationNote } from "./employer-application-note.entity";
 import { EmployerApplicationTag } from "./employer-application-tag.entity";
+import { EmployerApplicationTagCatalog } from "./employer-application-tag-catalog.entity";
+import { EmployerJobImportBatch } from "./employer-job-import.entity";
 import { EmployerInterview } from "./employer-interview.entity";
 import { EmployerInterviewFeedback } from "./employer-interview-feedback.entity";
 import { EmployerInterviewParticipant } from "./employer-interview-participant.entity";
@@ -72,7 +76,10 @@ import {
   OrganizationMemberRole,
 } from "./organization-member.entity";
 import { EmployerOrganization } from "./organization.entity";
+import { EmployerCompanyVerificationRequest } from "./company-verification-request.entity";
+import { EmployerCompanyVerificationDocument } from "./company-verification-document.entity";
 import { UserNotification } from "./user-notification.entity";
+import { RequestCompanyVerificationDto } from "./dto/request-company-verification.dto";
 import { JobsService } from "../jobs/jobs.service";
 import { RazorpayConfigurationService } from "../payments/razorpay-configuration.service";
 import { PlatformConfigurationService } from "../platform-config/platform-configuration.service";
@@ -86,11 +93,13 @@ import {
   normalizeScorecardScores,
 } from "./application-scorecard-rubric";
 import { CandidateApplicationDocument } from "../users/candidate-application-document.entity";
+import { CandidateResumeVersion } from "../users/candidate-resume-version.entity";
 import { CreateEmployerSavedSearchDto } from "./dto/employer-saved-search.dto";
 import { UpdateEmployerSavedSearchDto } from "./dto/update-employer-saved-search.dto";
 import { compileCandidateSearchQuery } from "./candidate-search-query";
 import {
   currentJobDeadlineDate,
+  jobDeadlineEndExclusive,
   jobPublicationError,
 } from "../jobs/job.constants";
 import { FeaturedJobPlacement } from "./featured-job-placement.entity";
@@ -156,6 +165,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     private readonly organizations: Repository<EmployerOrganization>,
     @InjectRepository(EmployerOrganizationMember)
     private readonly members: Repository<EmployerOrganizationMember>,
+    @InjectRepository(EmployerCompanyVerificationRequest)
+    private readonly verificationRequests: Repository<EmployerCompanyVerificationRequest>,
+    @InjectRepository(EmployerCompanyVerificationDocument)
+    private readonly verificationDocuments: Repository<EmployerCompanyVerificationDocument>,
     @InjectRepository(User)
     private readonly users: Repository<User>,
     @InjectRepository(CandidateProfile)
@@ -174,6 +187,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     private readonly notes: Repository<EmployerApplicationNote>,
     @InjectRepository(EmployerApplicationTag)
     private readonly tags: Repository<EmployerApplicationTag>,
+    @InjectRepository(EmployerApplicationTagCatalog)
+    private readonly tagCatalog: Repository<EmployerApplicationTagCatalog>,
+    @InjectRepository(EmployerJobImportBatch)
+    private readonly jobImportBatches: Repository<EmployerJobImportBatch>,
     @InjectRepository(EmployerInterview)
     private readonly interviews: Repository<EmployerInterview>,
     @InjectRepository(EmployerInterviewParticipant)
@@ -246,20 +263,91 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       organizationId,
       true,
     );
+    const canManage = TEAM_MANAGERS.includes(membership.role);
+    const verificationHistory = canManage
+      ? await this.verificationRequests.find({
+          where: { organizationId: organization.id },
+          order: { createdAt: "DESC", id: "DESC" },
+        })
+      : [];
+    const currentRequest = verificationHistory[0];
+    const documents = canManage && verificationHistory.length
+      ? await this.verificationDocuments.find({
+          where: {
+            organizationId: organization.id,
+            requestId: In(verificationHistory.map(({ id }) => id)),
+          },
+          order: { createdAt: "ASC", id: "ASC" },
+        })
+      : [];
+    const documentStatuses = await this.fileStorage.scanStatuses(
+      documents.map((document) => document.storagePath),
+    );
+    const documentsByRequest = new Map<
+      number,
+      EmployerCompanyVerificationDocument[]
+    >();
+    for (const document of documents) {
+      const requestDocuments = documentsByRequest.get(document.requestId) ?? [];
+      requestDocuments.push(document);
+      documentsByRequest.set(document.requestId, requestDocuments);
+    }
     return {
       id: organization.id,
       name: organization.name,
       slug: organization.slug,
       website: organization.website,
-      logoUrl: organization.logoUrl,
+      logoUrl: organization.logoStoragePath
+        ? `/api/public-companies/${organization.id}/logo`
+        : organization.logoUrl,
       industry: organization.industry,
       companySize: organization.companySize,
       description: organization.description,
       verificationStatus: organization.verificationStatus,
-      verificationDetails: organization.verificationDetails,
+      verificationDetails: canManage ? organization.verificationDetails : null,
       verificationNote: organization.verificationNote,
       verificationRequestedAt: organization.verificationRequestedAt,
       verifiedAt: organization.verifiedAt,
+      verificationLegalName: canManage
+        ? organization.verificationLegalName
+        : null,
+      verificationRegistrationNumber: canManage
+        ? organization.verificationRegistrationNumber
+        : null,
+      verificationJurisdiction: canManage
+        ? organization.verificationJurisdiction
+        : null,
+      verificationEvidenceUrl: canManage
+        ? organization.verificationEvidenceUrl
+        : null,
+      verificationHistory: verificationHistory.map((request) => ({
+        id: request.id,
+        legalName: request.legalName,
+        registrationNumber: request.registrationNumber,
+        jurisdiction: request.jurisdiction,
+        evidenceUrl: request.evidenceUrl,
+        status: request.status,
+        reviewNote: request.reviewNote,
+        createdAt: request.createdAt,
+        reviewedAt: request.reviewedAt,
+        documents: (documentsByRequest.get(request.id) ?? []).map(
+          (document) => ({
+            id: document.id,
+            originalName: document.originalName,
+            contentType: document.contentType,
+            status: documentStatuses.get(document.storagePath) ?? "unavailable",
+          }),
+        ),
+      })),
+      verificationDocuments: documents
+        .filter((document) => document.requestId === currentRequest?.id)
+        .map((document) => ({
+        id: document.id,
+        originalName: document.originalName,
+        contentType: document.contentType,
+        status: documentStatuses.get(document.storagePath) ?? "unavailable",
+        createdAt: document.createdAt,
+        })),
       planKey: organization.planKey,
       subscriptionStatus: organization.subscriptionStatus,
       subscriptionCurrentPeriodEnd: organization.subscriptionCurrentPeriodEnd,
@@ -291,39 +379,76 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         "industries",
         dto.industry,
       );
-    const identityChanged =
-      (normalizedName !== undefined &&
-        normalizedName !== context.organization.name) ||
-      (dto.website !== undefined &&
-        (dto.website?.trim() || null) !== context.organization.website);
-    const verificationInvalidated =
-      identityChanged &&
-      context.organization.verificationStatus !== "unsubmitted";
-    if (normalizedName !== undefined) {
-      context.organization.name = normalizedName;
-      context.organization.slug = `${this.slugify(normalizedName)}-${context.organization.id}`;
-    }
-    if (dto.website !== undefined)
-      context.organization.website = dto.website?.trim() || null;
-    if (dto.logoUrl !== undefined)
-      context.organization.logoUrl = dto.logoUrl?.trim() || null;
-    if (dto.industry !== undefined)
-      context.organization.industry = dto.industry?.trim() || null;
-    if (dto.companySize !== undefined)
-      context.organization.companySize = dto.companySize || null;
-    if (dto.description !== undefined)
-      context.organization.description = dto.description?.trim() || null;
-    if (verificationInvalidated) {
-      context.organization.verificationStatus = "unsubmitted";
-      context.organization.verificationDetails = null;
-      context.organization.verificationNote = null;
-      context.organization.verificationRequestedAt = null;
-      context.organization.verifiedAt = null;
-    }
-    const saved = await this.dataSource.transaction(async (manager) => {
-      const savedOrganization = await manager
-        .getRepository(EmployerOrganization)
-        .save(context.organization);
+    const result = await this.dataSource.transaction(async (manager) => {
+      const organizations = manager.getRepository(EmployerOrganization);
+      const { organization } = await this.lockOrganizationForMember(
+        manager,
+        user.id,
+        context.organization.id,
+        TEAM_MANAGERS,
+      );
+      const previousName = organization.name;
+      const previousWebsite = organization.website;
+      const identityChanged =
+        (normalizedName !== undefined &&
+          normalizedName !== organization.name) ||
+        (dto.website !== undefined &&
+          (dto.website?.trim() || null) !== organization.website);
+      const verificationInvalidated =
+        identityChanged && organization.verificationStatus !== "unsubmitted";
+      if (normalizedName !== undefined) {
+        organization.name = normalizedName;
+        organization.slug = `${this.slugify(normalizedName)}-${organization.id}`;
+      }
+      if (dto.website !== undefined)
+        organization.website = dto.website?.trim() || null;
+      if (dto.industry !== undefined)
+        organization.industry = dto.industry?.trim() || null;
+      if (dto.companySize !== undefined)
+        organization.companySize = dto.companySize || null;
+      if (dto.description !== undefined)
+        organization.description = dto.description?.trim() || null;
+      let removedPendingEvidenceCount = 0;
+      if (verificationInvalidated) {
+        const requestRepository = manager.getRepository(
+          EmployerCompanyVerificationRequest,
+        );
+        const pendingRequests = await requestRepository.findBy({
+          organizationId: organization.id,
+          status: "pending",
+        });
+        if (pendingRequests.length) {
+          const documents = manager.getRepository(
+            EmployerCompanyVerificationDocument,
+          );
+          const pendingDocuments = await documents.findBy({
+            requestId: In(pendingRequests.map(({ id }) => id)),
+          });
+          if (pendingDocuments.length) {
+            await documents.remove(pendingDocuments);
+            await this.fileStorage.enqueueCleanup(
+              pendingDocuments.map(({ storagePath }) => storagePath),
+              manager,
+            );
+            removedPendingEvidenceCount = pendingDocuments.length;
+          }
+        }
+        organization.verificationStatus = "unsubmitted";
+        organization.verificationDetails = null;
+        organization.verificationNote = null;
+        organization.verificationRequestedAt = null;
+        organization.verifiedAt = null;
+        await requestRepository
+          .createQueryBuilder()
+          .update()
+          .set({ status: "superseded", reviewedAt: new Date() })
+          .where("organization_id = :organizationId", {
+            organizationId: organization.id,
+          })
+          .andWhere("status = :status", { status: "pending" })
+          .execute();
+      }
+      const savedOrganization = await organizations.save(organization);
       if (normalizedName !== undefined) {
         const jobs = manager.getRepository(Job);
         const organizationJobs = await jobs.findBy({
@@ -338,67 +463,399 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           await this.jobsService.syncSearchIndex(job, manager);
         }
       }
-      return savedOrganization;
+      if (identityChanged) {
+        await manager.query(
+          `UPDATE users
+           SET company_name = $2, company_website = $3
+           WHERE id IN (
+             SELECT user_id
+             FROM employer_organization_members
+             WHERE organization_id = $1 AND user_id IS NOT NULL
+           )
+             AND company_name = $4
+             AND company_website IS NOT DISTINCT FROM $5`,
+          [
+            savedOrganization.id,
+            savedOrganization.name,
+            savedOrganization.website,
+            previousName,
+            previousWebsite,
+          ],
+        );
+      }
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.company_updated",
+          targetType: "employer_organization",
+          targetId: savedOrganization.id,
+          details: { fieldCount: Object.keys(dto).length },
+        },
+        manager,
+      );
+      if (verificationInvalidated) {
+        await this.auditService.record(
+          {
+            actorUserId: user.id,
+            action: "employer.company_verification_invalidated",
+            targetType: "employer_organization",
+            targetId: savedOrganization.id,
+            details: {
+              organizationId: savedOrganization.id,
+              removedPendingEvidenceCount,
+            },
+          },
+          manager,
+        );
+      }
+      return { organization: savedOrganization, verificationInvalidated };
     });
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.company_updated",
-      targetType: "employer_organization",
-      targetId: saved.id,
-      details: { fieldCount: Object.keys(dto).length },
-    });
-    if (verificationInvalidated) {
-      await this.auditService.record({
-        actorUserId: user.id,
-        action: "employer.company_verification_invalidated",
-        targetType: "employer_organization",
-        targetId: saved.id,
-        details: { organizationId: saved.id },
-      });
-    }
-    return saved;
+    const { organization } = result;
+    return {
+      id: organization.id,
+      name: organization.name,
+      slug: organization.slug,
+      website: organization.website,
+      logoUrl: organization.logoUrl,
+      industry: organization.industry,
+      companySize: organization.companySize,
+      description: organization.description,
+      verificationStatus: organization.verificationStatus,
+      verificationDetails: organization.verificationDetails,
+      verificationNote: organization.verificationNote,
+      verificationRequestedAt: organization.verificationRequestedAt,
+      verifiedAt: organization.verifiedAt,
+      verificationLegalName: organization.verificationLegalName,
+      verificationRegistrationNumber:
+        organization.verificationRegistrationNumber,
+      verificationJurisdiction: organization.verificationJurisdiction,
+      verificationEvidenceUrl: organization.verificationEvidenceUrl,
+      planKey: organization.planKey,
+      subscriptionStatus: organization.subscriptionStatus,
+      subscriptionCurrentPeriodEnd: organization.subscriptionCurrentPeriodEnd,
+      role: context.membership.role,
+      verificationInvalidated: result.verificationInvalidated,
+    };
   }
 
   async requestCompanyVerification(
     user: AuthenticatedUser,
-    details: string,
+    dto: RequestCompanyVerificationDto,
     organizationId?: number,
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, TEAM_MANAGERS);
-    const normalizedDetails = details.trim();
-    if (normalizedDetails.length < 30 || normalizedDetails.length > 2000) {
+    const legalName = dto.legalName.trim();
+    const registrationNumber = dto.registrationNumber.trim();
+    const jurisdiction = dto.jurisdiction.trim();
+    const evidenceUrl = dto.evidenceUrl.trim();
+    const details = dto.details.trim();
+    if (
+      legalName.length < 2 ||
+      registrationNumber.length < 2 ||
+      jurisdiction.length < 2 ||
+      !evidenceUrl ||
+      details.length > 2000
+    ) {
       throw new BadRequestException(
-        "Provide 30 to 2,000 characters describing the company registration and public evidence.",
+        "Provide a legal entity name, registration number, jurisdiction, and public HTTPS evidence link.",
       );
     }
-    if (context.organization.verificationStatus === "verified") {
-      throw new ConflictException(
-        "This company is already verified. Contact support if its details have changed.",
+    const organization = await this.dataSource.transaction(async (manager) => {
+      const { organization: current } = await this.lockOrganizationForMember(
+        manager,
+        user.id,
+        context.organization.id,
+        TEAM_MANAGERS,
       );
-    }
-    if (context.organization.verificationStatus === "pending") {
-      throw new ConflictException(
-        "A company-verification request is already waiting for review.",
+      if (current.verificationStatus === "pending") {
+        throw new ConflictException(
+          "A company-verification request is already waiting for review.",
+        );
+      }
+      const organizations = manager.getRepository(EmployerOrganization);
+      const requests = manager.getRepository(
+        EmployerCompanyVerificationRequest,
       );
-    }
-    context.organization.verificationStatus = "pending";
-    context.organization.verificationDetails = normalizedDetails;
-    context.organization.verificationNote = null;
-    context.organization.verificationRequestedAt = new Date();
-    context.organization.verifiedAt = null;
-    const organization = await this.organizations.save(context.organization);
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.company_verification_requested",
-      targetType: "employer_organization",
-      targetId: organization.id,
-      details: { organizationId: organization.id },
+      const request = await requests.save(
+        requests.create({
+          organizationId: current.id,
+          legalName,
+          registrationNumber,
+          jurisdiction,
+          evidenceUrl,
+          details: details || null,
+          status: "pending",
+          reviewNote: null,
+          requestedByUserId: user.id,
+          reviewedByUserId: null,
+          reviewedAt: null,
+        }),
+      );
+      current.verificationStatus = "pending";
+      current.verificationDetails = details || null;
+      current.verificationNote = null;
+      current.verificationRequestedAt = new Date();
+      current.verifiedAt = null;
+      current.verificationLegalName = legalName;
+      current.verificationRegistrationNumber = registrationNumber;
+      current.verificationJurisdiction = jurisdiction;
+      current.verificationEvidenceUrl = evidenceUrl;
+      const saved = await organizations.save(current);
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.company_verification_requested",
+          targetType: "employer_organization",
+          targetId: saved.id,
+          details: { organizationId: saved.id },
+        },
+        manager,
+      );
+      return { organization: saved, request };
     });
     return {
-      verificationStatus: organization.verificationStatus,
-      verificationRequestedAt: organization.verificationRequestedAt,
+      verificationStatus: organization.organization.verificationStatus,
+      verificationRequestedAt:
+        organization.organization.verificationRequestedAt,
+      requestId: organization.request.id,
     };
+  }
+
+  async uploadCompanyLogo(
+    user: AuthenticatedUser,
+    image: Buffer,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, TEAM_MANAGERS);
+    const path = this.fileStorage.newObjectPath(
+      user.id,
+      "company_logo",
+      "webp",
+    );
+    await this.fileStorage.upload(path, "image/webp", image);
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        const organizations = manager.getRepository(EmployerOrganization);
+        const { organization } = await this.lockOrganizationForMember(
+          manager,
+          user.id,
+          context.organization.id,
+          TEAM_MANAGERS,
+        );
+        const previousPath = organization.logoStoragePath;
+        organization.logoStoragePath = path;
+        organization.logoUrl = `/api/public-companies/${organization.id}/logo`;
+        await organizations.save(organization);
+        await this.fileStorage.markClean(
+          path,
+          user.id,
+          "company_logo",
+          "image/webp",
+          manager,
+        );
+        if (previousPath) {
+          await this.fileStorage.enqueueCleanup([previousPath], manager);
+        }
+        await this.auditService.record(
+          {
+            actorUserId: user.id,
+            action: "employer.company_logo_uploaded",
+            targetType: "employer_organization",
+            targetId: organization.id,
+          },
+          manager,
+        );
+      });
+    } catch (error) {
+      await this.fileStorage.enqueueCleanup([path]);
+      throw error;
+    }
+    return this.getCompany(user, context.organization.id);
+  }
+
+  async removeCompanyLogo(user: AuthenticatedUser, organizationId?: number) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, TEAM_MANAGERS);
+    await this.dataSource.transaction(async (manager) => {
+      const organizations = manager.getRepository(EmployerOrganization);
+      const { organization } = await this.lockOrganizationForMember(
+        manager,
+        user.id,
+        context.organization.id,
+        TEAM_MANAGERS,
+      );
+      const previousPath = organization.logoStoragePath;
+      organization.logoStoragePath = null;
+      organization.logoUrl = null;
+      await organizations.save(organization);
+      if (previousPath) {
+        await this.fileStorage.enqueueCleanup([previousPath], manager);
+      }
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.company_logo_removed",
+          targetType: "employer_organization",
+          targetId: organization.id,
+        },
+        manager,
+      );
+    });
+    return this.getCompany(user, context.organization.id);
+  }
+
+  async uploadCompanyVerificationDocument(
+    user: AuthenticatedUser,
+    file: Buffer,
+    originalName: string,
+    contentType: string,
+    extension: "pdf" | "docx",
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, TEAM_MANAGERS);
+    const path = this.fileStorage.newObjectPath(
+      user.id,
+      "company_verification",
+      extension,
+    );
+    await this.fileStorage.upload(path, contentType, file);
+    try {
+      const document = await this.dataSource.transaction(async (manager) => {
+        const { organization } = await this.lockOrganizationForMember(
+          manager,
+          user.id,
+          context.organization.id,
+          TEAM_MANAGERS,
+        );
+        if (organization.verificationStatus !== "pending")
+          throw new ConflictException(
+            "Submit a company verification request before attaching evidence.",
+          );
+        const requests = manager.getRepository(
+          EmployerCompanyVerificationRequest,
+        );
+        const request = await requests.findOne({
+          where: {
+            organizationId: organization.id,
+            status: "pending",
+          },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!request)
+          throw new ConflictException(
+            "The current verification request is unavailable. Refresh the company profile and try again.",
+          );
+        const documents = manager.getRepository(
+          EmployerCompanyVerificationDocument,
+        );
+        if ((await documents.countBy({ requestId: request.id })) >= 5)
+          throw new BadRequestException(
+            "A verification request can include up to five supporting documents.",
+          );
+        const saved = await documents.save(
+          documents.create({
+            organizationId: organization.id,
+            requestId: request.id,
+            uploadedByUserId: user.id,
+            storagePath: path,
+            originalName:
+              originalName
+                .replace(/[\\/\u0000-\u001f\u007f]/g, "_")
+                .trim()
+                .slice(0, 255) || "verification-document",
+            contentType,
+          }),
+        );
+        await this.fileStorage.markClean(
+          path,
+          user.id,
+          "company_verification",
+          contentType,
+          manager,
+        );
+        await this.auditService.record(
+          {
+            actorUserId: user.id,
+            action: "employer.company_verification_document_uploaded",
+            targetType: "employer_company_verification_document",
+            targetId: saved.id,
+            details: { organizationId: organization.id },
+          },
+          manager,
+        );
+        return saved;
+      });
+      return {
+        id: document.id,
+        originalName: document.originalName,
+        contentType: document.contentType,
+        status: "clean",
+      };
+    } catch (error) {
+      await this.fileStorage.enqueueCleanup([path]);
+      throw error;
+    }
+  }
+
+  async removeCompanyVerificationDocument(
+    user: AuthenticatedUser,
+    documentId: number,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, TEAM_MANAGERS);
+    await this.dataSource.transaction(async (manager) => {
+      await this.lockOrganizationForMember(
+        manager,
+        user.id,
+        context.organization.id,
+        TEAM_MANAGERS,
+      );
+      const documents = manager.getRepository(
+        EmployerCompanyVerificationDocument,
+      );
+      const document = await documents.findOne({
+        where: {
+          id: documentId,
+          organizationId: context.organization.id,
+        },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!document)
+        throw new NotFoundException(
+          "Company verification document was not found.",
+        );
+      const request = await manager
+        .getRepository(EmployerCompanyVerificationRequest)
+        .findOneBy({
+          id: document.requestId,
+          organizationId: context.organization.id,
+        });
+      if (!request)
+        throw new ConflictException(
+          "The verification request for this evidence was not found.",
+        );
+      await documents.remove(document);
+      await this.fileStorage.enqueueCleanup([document.storagePath], manager);
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.company_verification_document_removed",
+          targetType: "employer_company_verification_document",
+          targetId: document.id,
+          details: {
+            organizationId: context.organization.id,
+            requestId: request.id,
+            requestStatus: request.status,
+          },
+        },
+        manager,
+      );
+    });
+    return { success: true };
   }
 
   async getDashboard(user: AuthenticatedUser, organizationId?: number) {
@@ -470,8 +927,26 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         )
         .map((offer) => offer.applicationId),
     );
-    const activeJobs = jobs.filter((job) => job.isActive).length;
+    const today = currentJobDeadlineDate();
+    const activeJobs = jobs.filter(
+      (job) =>
+        job.isActive &&
+        (!job.applicationDeadline || job.applicationDeadline >= today),
+    ).length;
+    const paidPostingJobs = jobs.filter(
+      (job) =>
+        job.isActive &&
+        Boolean(job.paidPostingOrderId) &&
+        (!job.applicationDeadline || job.applicationDeadline >= today),
+    ).length;
+    const planJobsUsed = activeJobs - paidPostingJobs;
     const limits = await this.limitsFor(organization);
+    const seatsUsed = await this.members.count({
+      where: {
+        organizationId: organization.id,
+        status: In(["active", "invited"]),
+      },
+    });
     const unreadNotifications = await this.notifications.countBy({
       userId: user.id,
       readAt: IsNull(),
@@ -486,6 +961,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       },
       metrics: {
         activeJobs,
+        paidPostingJobs,
         draftJobs: jobs.length - activeJobs,
         totalApplicants: stageCounts.reduce(
           (total, entry) => total + Number(entry.count),
@@ -499,8 +975,11 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       limits: {
         activeJobs: limits.activeJobs,
         seats: limits.seats,
+        seatsUsed,
+        seatsOverLimit: Math.max(0, seatsUsed - limits.seats),
         resumeCredits: limits.resumeCredits,
-        jobsRemaining: Math.max(0, limits.activeJobs - activeJobs),
+        planJobsUsed,
+        jobsRemaining: Math.max(0, limits.activeJobs - planJobsUsed),
       },
       recentApplications:
         user.employerApprovalStatus === EmployerApprovalStatus.APPROVED ||
@@ -561,7 +1040,23 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       }))
     )
       throw new NotFoundException("Job was not found in this company.");
-    const parameters = [from, to, query.jobId ?? null, context.organization.id];
+    const terminalStatuses = [
+      ...applicationStages
+        .filter((stage) => stage.transitions.length === 0)
+        .map((stage) => stage.key),
+      "offer_accepted",
+      "offer_declined",
+      "hired",
+      "withdrawn",
+      "withdrawal_requested",
+    ];
+    const parameters = [
+      from,
+      to,
+      query.jobId ?? null,
+      context.organization.id,
+      terminalStatuses,
+    ];
     const baseFilters = `
       job.organization_id = $4
       AND ($1::date IS NULL OR application.created_at >= $1::date)
@@ -573,6 +1068,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       timeToHire,
       recruiterWorkload,
       interviewOutcomes,
+      feedbackSummary,
       applicantCount,
       sourcePerformance,
     ] = await Promise.all([
@@ -634,8 +1130,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
                   COALESCE(member.display_name, 'Unassigned') AS "recruiter",
                   COUNT(*)::int AS "assignedCount",
                   COUNT(*) FILTER (
-                    WHERE application.status NOT IN
-                      ('hired','rejected','withdrawn','offer_accepted','offer_declined')
+                    WHERE NOT (application.status = ANY($5::text[]))
                   )::int AS "openCount",
                   COUNT(*) FILTER (WHERE application.status = 'hired')::int AS "hiredCount"
            FROM candidate_applications application
@@ -671,6 +1166,68 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           status: string;
           candidateResponse: string;
           count: number | string;
+        }>
+      >,
+      this.dataSource.query(
+        `SELECT COUNT(DISTINCT interview.id)::int AS "interviewCount",
+                COUNT(DISTINCT interview.id) FILTER (
+                  WHERE feedback.id IS NOT NULL
+                )::int AS "interviewsWithFeedback",
+                COUNT(feedback.id)::int AS "completedEvaluations",
+                ROUND(AVG(
+                  (feedback.scores ->> 'Skills')::numeric
+                ) FILTER (
+                  WHERE feedback.scores ? 'Skills'
+                )::numeric, 1) AS "averageSkills",
+                ROUND(AVG(
+                  (feedback.scores ->> 'Experience')::numeric
+                ) FILTER (
+                  WHERE feedback.scores ? 'Experience'
+                )::numeric, 1) AS "averageExperience",
+                ROUND(AVG(
+                  (feedback.scores ->> 'Communication')::numeric
+                ) FILTER (
+                  WHERE feedback.scores ? 'Communication'
+                )::numeric, 1) AS "averageCommunication",
+                ROUND(AVG(
+                  (feedback.scores ->> 'Role fit')::numeric
+                ) FILTER (
+                  WHERE feedback.scores ? 'Role fit'
+                )::numeric, 1) AS "averageRoleFit",
+                COUNT(*) FILTER (
+                  WHERE feedback.recommendation = 'strong_yes'
+                )::int AS "strongYes",
+                COUNT(*) FILTER (
+                  WHERE feedback.recommendation = 'yes'
+                )::int AS "yes",
+                COUNT(*) FILTER (
+                  WHERE feedback.recommendation = 'maybe'
+                )::int AS "maybe",
+                COUNT(*) FILTER (
+                  WHERE feedback.recommendation = 'no'
+                )::int AS "no"
+           FROM employer_interviews interview
+           INNER JOIN candidate_applications application
+             ON application.id = interview.application_id
+           INNER JOIN jobs job ON job.id = application.job_id
+           LEFT JOIN employer_interview_feedback feedback
+             ON feedback.interview_id = interview.id
+           WHERE ${baseFilters}
+           `,
+        parameters,
+      ) as Promise<
+        Array<{
+          interviewCount: number | string;
+          interviewsWithFeedback: number | string;
+          completedEvaluations: number | string;
+          averageSkills: number | string | null;
+          averageExperience: number | string | null;
+          averageCommunication: number | string | null;
+          averageRoleFit: number | string | null;
+          strongYes: number | string;
+          yes: number | string;
+          maybe: number | string;
+          no: number | string;
         }>
       >,
       this.dataSource.query(
@@ -742,6 +1299,9 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       >,
     ]);
     const total = Number(applicantCount[0]?.total ?? 0);
+    const reachedInterview = stageCounts
+      .filter((entry) => entry.status === "interview")
+      .reduce((sum, entry) => sum + Number(entry.count), 0);
     const counts = new Map(
       stageCounts.map((entry) => [entry.status, Number(entry.count)]),
     );
@@ -768,6 +1328,16 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         left.status.localeCompare(right.status),
     );
     const hireMetrics = timeToHire[0];
+    const feedbackMetrics = feedbackSummary[0];
+    const terminalStageKeys = new Set(
+      applicationStages
+        .filter(
+          (stage) =>
+            stage.transitions.length === 0 ||
+            ["hired", "rejected", "withdrawn"].includes(stage.key),
+        )
+        .map((stage) => stage.key),
+    );
     return {
       generatedAt: new Date().toISOString(),
       filters: { from, to, jobId: query.jobId ?? null },
@@ -779,11 +1349,11 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       })),
       conversion: {
         applicants: total,
-        reachedInterview: counts.get("interview") ?? 0,
+        reachedInterview,
         hired: Number(hireMetrics?.hired ?? 0),
         interviewRate:
           total > 0
-            ? Math.round(((counts.get("interview") ?? 0) / total) * 1000) / 10
+            ? Math.round((reachedInterview / total) * 1000) / 10
             : 0,
         hireRate:
           total > 0
@@ -821,16 +1391,60 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
               : Number(entry.averageDaysToHire),
         };
       }),
+      sourceCoverage: {
+        trackedApplicants: sourcePerformance
+          .filter((entry) => entry.source !== "unknown")
+          .reduce((sum, entry) => sum + Number(entry.applicants), 0),
+        unknownApplicants: sourcePerformance
+          .filter((entry) => entry.source === "unknown")
+          .reduce((sum, entry) => sum + Number(entry.applicants), 0),
+      },
       recruiterWorkload: recruiterWorkload.map((entry) => ({
         ...entry,
         assignedCount: Number(entry.assignedCount),
         openCount: Number(entry.openCount),
         hiredCount: Number(entry.hiredCount),
+        terminalStateSource: terminalStageKeys.size
+          ? "configured-stages"
+          : "legacy-statuses",
       })),
       interviewOutcomes: interviewOutcomes.map((entry) => ({
         ...entry,
         count: Number(entry.count),
       })),
+      evaluatorFeedback: feedbackMetrics
+        ? {
+            interviewCount: Number(feedbackMetrics.interviewCount),
+            interviewsWithFeedback: Number(
+              feedbackMetrics.interviewsWithFeedback,
+            ),
+            completedEvaluations: Number(
+              feedbackMetrics.completedEvaluations,
+            ),
+            averageSkills:
+              feedbackMetrics.averageSkills == null
+                ? null
+                : Number(feedbackMetrics.averageSkills),
+            averageExperience:
+              feedbackMetrics.averageExperience == null
+                ? null
+                : Number(feedbackMetrics.averageExperience),
+            averageCommunication:
+              feedbackMetrics.averageCommunication == null
+                ? null
+                : Number(feedbackMetrics.averageCommunication),
+            averageRoleFit:
+              feedbackMetrics.averageRoleFit == null
+                ? null
+                : Number(feedbackMetrics.averageRoleFit),
+            recommendations: {
+              strongYes: Number(feedbackMetrics.strongYes),
+              yes: Number(feedbackMetrics.yes),
+              maybe: Number(feedbackMetrics.maybe),
+              no: Number(feedbackMetrics.no),
+            },
+          }
+        : null,
     };
   }
 
@@ -913,7 +1527,18 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     );
     const [limits, activeJobCount] = await Promise.all([
       this.limitsFor(organization),
-      this.jobs.countBy({ organizationId: organization.id, isActive: true }),
+      this.jobs
+        .createQueryBuilder("job")
+        .where("job.organizationId = :organizationId", {
+          organizationId: organization.id,
+        })
+        .andWhere("job.isActive = true")
+        .andWhere("job.paidPostingOrderId IS NULL")
+        .andWhere(
+          "(job.applicationDeadline IS NULL OR job.applicationDeadline >= :today)",
+          { today: currentJobDeadlineDate() },
+        )
+        .getCount(),
     ]);
     return {
       items: items.map((job) => ({
@@ -921,6 +1546,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         applicationCount: countByJob.get(job.id) ?? 0,
         requiresPostingPurchase:
           !job.isActive &&
+          !job.paidPostingOrderId &&
           job.moderationStatus === "approved" &&
           activeJobCount >= limits.activeJobs,
         expired: Boolean(
@@ -954,14 +1580,26 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         this.createJobDraft(jobs, user, context, dto),
       );
       await this.jobsService.syncSearchIndex(created, manager);
+      await this.jobsService.recordJobRevision(
+        manager,
+        created,
+        user.id,
+        "created",
+      );
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.job_created",
+          targetType: "job",
+          targetId: created.id,
+          details: {
+            organizationId: context.organization.id,
+            title: created.title,
+          },
+        },
+        manager,
+      );
       return created;
-    });
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.job_created",
-      targetType: "job",
-      targetId: job.id,
-      details: { organizationId: context.organization.id, title: job.title },
     });
     return job;
   }
@@ -1035,11 +1673,64 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     user: AuthenticatedUser,
     jobDtos: CreateEmployerJobDto[],
     organizationId?: number,
+    batchKey?: string,
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, JOB_MANAGERS);
+    const normalizedBatchKey =
+      batchKey?.trim() || `bulk:${user.id}:${Date.now()}`;
+    const existingBatch = this.jobImportBatches
+      ? await this.jobImportBatches.findOneBy({
+          organizationId: context.organization.id,
+          batchKey: normalizedBatchKey,
+        })
+      : null;
+    if (existingBatch?.status === "completed")
+      return {
+        items: [],
+        total: existingBatch.rowResults.filter(
+          (row) => row.status === "imported",
+        ).length,
+        batchId: existingBatch.batchKey,
+        rowResults: existingBatch.rowResults,
+        duplicateBatch: true,
+      };
+    const rows = await Promise.all(
+      jobDtos.map(async (dto) => {
+        const normalizedDto = plainToInstance(CreateEmployerJobDto, dto);
+        const dtoErrors = await validate(normalizedDto, {
+          whitelist: true,
+          forbidNonWhitelisted: true,
+        });
+        if (dtoErrors.length)
+          throw new BadRequestException(
+            `Bulk import row contains invalid fields: ${dtoErrors
+              .map((error) => error.property)
+              .join(", ")}`,
+          );
+        this.validateSalary(normalizedDto.salaryMin, normalizedDto.salaryMax);
+        await this.assertEmployerJobTaxonomies({
+          category: normalizedDto.category,
+          industry: normalizedDto.industry,
+          employmentType: normalizedDto.employmentType ?? "full-time",
+          workplaceType: normalizedDto.workplaceType ?? "onsite",
+        });
+        return normalizedDto;
+      }),
+    );
+    const seenRows = new Map<string, number>();
+    for (let index = 0; index < rows.length; index++) {
+      const dto = rows[index];
+      const identity = `${dto.title.trim().toLowerCase()}|${dto.location.trim().toLowerCase()}`;
+      const firstRow = seenRows.get(identity);
+      if (firstRow !== undefined)
+        throw new BadRequestException(
+          `Bulk import row ${index + 2} duplicates row ${firstRow}.`,
+        );
+      seenRows.set(identity, index + 2);
+    }
     await Promise.all(
-      jobDtos.map((dto) =>
+      rows.map((dto) =>
         this.assertEmployerJobTaxonomies({
           category: dto.category,
           industry: dto.industry,
@@ -1051,11 +1742,18 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const items = await this.dataSource.transaction(async (manager) => {
       const jobs = manager.getRepository(Job);
       const created: Job[] = [];
-      for (const dto of jobDtos) {
+      for (const dto of rows) {
+        const rowNumber = rows.indexOf(dto) + 2;
         const job = await jobs.save(
           this.createJobDraft(jobs, user, context, dto),
         );
         await this.jobsService.syncSearchIndex(job, manager);
+        await this.jobsService.recordJobRevision(
+          manager,
+          job,
+          user.id,
+          "created",
+        );
         await this.auditService.record(
           {
             actorUserId: user.id,
@@ -1066,6 +1764,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
               organizationId: context.organization.id,
               title: job.title,
               source: "bulk_import",
+              rowNumber,
             },
           },
           manager,
@@ -1074,7 +1773,36 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       }
       return created;
     });
-    return { items, total: items.length };
+    if (this.jobImportBatches) {
+      await this.jobImportBatches.save(
+        this.jobImportBatches.create({
+          organizationId: context.organization.id,
+          batchKey: normalizedBatchKey,
+          requestedByUserId: user.id,
+          status: "completed",
+          rowResults: items.map((job, index): {
+            row: number;
+            jobId: number;
+            status: "imported";
+          } => ({
+            row: index + 2,
+            jobId: job.id,
+            status: "imported",
+          })),
+          fileSha256: null,
+        }),
+      );
+    }
+    return {
+      items,
+      total: items.length,
+      batchId: normalizedBatchKey,
+      rowResults: items.map((job, index) => ({
+        row: index + 2,
+        jobId: job.id,
+        status: "imported",
+      })),
+    };
   }
 
   private createJobDraft(
@@ -1083,6 +1811,11 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     context: EmployerContext,
     dto: CreateEmployerJobDto,
   ) {
+    if (!dto.title.trim() || !dto.location.trim()) {
+      throw new BadRequestException(
+        "Job title and location cannot be blank.",
+      );
+    }
     this.validateSalary(dto.salaryMin, dto.salaryMax);
     return jobs.create({
       ...dto,
@@ -1151,153 +1884,257 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, JOB_MANAGERS);
-    const job = await this.findOrganizationJob(jobId, context.organization.id);
     const jobApprovalRequired = (await this.platformConfiguration.get())
       .jobApprovalRequired;
-    const wasActive = job.isActive;
-    if (dto.workplaceType !== undefined && !dto.workplaceType.trim())
-      throw new BadRequestException("Choose a workplace type.");
-    if (dto.employmentType !== undefined && !dto.employmentType.trim())
-      throw new BadRequestException("Choose an employment type.");
-    await Promise.all([
-      ...(dto.category !== undefined && dto.category !== job.category
-        ? [
-            this.platformConfiguration.assertTaxonomyValue(
-              "jobCategories",
-              dto.category,
-            ),
-          ]
-        : []),
-      ...(dto.industry !== undefined && dto.industry !== job.industry
-        ? [
-            this.platformConfiguration.assertTaxonomyValue(
-              "industries",
-              dto.industry,
-            ),
-          ]
-        : []),
-      ...(dto.employmentType !== undefined &&
-      dto.employmentType !== job.employmentType
-        ? [
-            this.platformConfiguration.assertTaxonomyValue(
-              "employmentTypes",
-              dto.employmentType,
-            ),
-          ]
-        : []),
-      ...(dto.workplaceType !== undefined &&
-      dto.workplaceType !== job.workplaceType
-        ? [
-            this.platformConfiguration.assertTaxonomyValue(
-              "workplaceTypes",
-              dto.workplaceType,
-            ),
-          ]
-        : []),
-    ]);
-    this.validateSalary(
-      dto.salaryMin === undefined ? job.salaryMin : dto.salaryMin,
-      dto.salaryMax === undefined ? job.salaryMax : dto.salaryMax,
-    );
-    const requiresReview =
-      wasActive &&
-      jobApprovalRequired &&
-      [
-        dto.title !== undefined && dto.title.trim() !== job.title,
-        dto.location !== undefined && dto.location.trim() !== job.location,
-        dto.category !== undefined &&
-          (dto.category?.trim() || null) !== job.category,
-        dto.industry !== undefined &&
-          (dto.industry?.trim() || null) !== job.industry,
-        dto.skills !== undefined &&
-          JSON.stringify(normalizeJobSkills(dto.skills)) !==
-            JSON.stringify(job.skills),
-        dto.preferredSkills !== undefined &&
-          JSON.stringify(normalizeJobSkills(dto.preferredSkills)) !==
-            JSON.stringify(job.preferredSkills),
-        dto.workplaceType !== undefined &&
-          dto.workplaceType.trim() !== job.workplaceType,
-        dto.employmentType !== undefined &&
-          dto.employmentType.trim() !== job.employmentType,
-        dto.salaryMin !== undefined && dto.salaryMin !== job.salaryMin,
-        dto.salaryMax !== undefined && dto.salaryMax !== job.salaryMax,
-        dto.salaryCurrency !== undefined &&
-          dto.salaryCurrency !== job.salaryCurrency,
-        dto.salaryPeriod !== undefined && dto.salaryPeriod !== job.salaryPeriod,
+    const result = await this.dataSource.transaction(async (manager) => {
+      const jobs = manager.getRepository(Job);
+      const job = await jobs.findOne({
+        where: { id: jobId, organizationId: context.organization.id },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!job)
+        throw new NotFoundException("Job was not found in this company.");
+      const wasActive = job.isActive;
+      const wasExpired = Boolean(
+        job.applicationDeadline &&
+          job.applicationDeadline < currentJobDeadlineDate(),
+      );
+      if (
+        (dto.title !== undefined && !dto.title.trim()) ||
+        (dto.location !== undefined && !dto.location.trim())
+      ) {
+        throw new BadRequestException("Job title and location cannot be blank.");
+      }
+      if (dto.workplaceType !== undefined && !dto.workplaceType.trim())
+        throw new BadRequestException("Choose a workplace type.");
+      if (dto.employmentType !== undefined && !dto.employmentType.trim())
+        throw new BadRequestException("Choose an employment type.");
+      if (
         dto.applicationDeadline !== undefined &&
-          dto.applicationDeadline !== job.applicationDeadline,
-        dto.numberOfOpenings !== undefined &&
-          dto.numberOfOpenings !== job.numberOfOpenings,
-        dto.experience !== undefined &&
-          (dto.experience?.trim() || null) !== job.experience,
-        dto.description !== undefined &&
-          (dto.description?.trim() || null) !== job.description,
-        dto.applicationQuestions !== undefined,
-        dto.requiredDocuments !== undefined,
-      ].some(Boolean);
-    if (dto.title !== undefined) job.title = dto.title.trim();
-    if (dto.location !== undefined) job.location = dto.location.trim();
-    if (dto.category !== undefined) job.category = dto.category?.trim() || null;
-    if (dto.industry !== undefined) job.industry = dto.industry?.trim() || null;
-    if (dto.skills !== undefined) job.skills = normalizeJobSkills(dto.skills);
-    if (dto.preferredSkills !== undefined)
-      job.preferredSkills = normalizeJobSkills(dto.preferredSkills);
-    if (dto.workplaceType !== undefined)
-      job.workplaceType = dto.workplaceType.trim();
-    if (dto.employmentType !== undefined)
-      job.employmentType = dto.employmentType.trim();
-    if (dto.workplaceType !== undefined) job.workplaceType = dto.workplaceType;
-    if (dto.employmentType !== undefined)
-      job.employmentType = dto.employmentType;
-    if (dto.salaryMin !== undefined) job.salaryMin = dto.salaryMin;
-    if (dto.salaryMax !== undefined) job.salaryMax = dto.salaryMax;
-    if (dto.salaryCurrency !== undefined)
-      job.salaryCurrency = dto.salaryCurrency;
-    if (dto.salaryPeriod !== undefined) job.salaryPeriod = dto.salaryPeriod;
-    if (dto.applicationDeadline !== undefined)
-      job.applicationDeadline = dto.applicationDeadline;
-    if (dto.numberOfOpenings !== undefined)
-      job.numberOfOpenings = dto.numberOfOpenings;
-    if (dto.experience !== undefined)
-      job.experience = dto.experience?.trim() || null;
-    if (dto.description !== undefined)
-      job.description = dto.description?.trim() || null;
-    if (dto.applicationQuestions !== undefined)
-      job.applicationQuestions = this.normalizeApplicationQuestions(
-        dto.applicationQuestions,
+        dto.applicationDeadline !== job.applicationDeadline &&
+        dto.applicationDeadline &&
+        dto.applicationDeadline < currentJobDeadlineDate()
+      ) {
+        throw new BadRequestException(
+          "An application deadline cannot be changed to a past date. Close the job instead.",
+        );
+      }
+      const shortenedDeadline =
+        dto.applicationDeadline !== undefined &&
+        dto.applicationDeadline !== job.applicationDeadline &&
+        dto.applicationDeadline !== null &&
+        (job.applicationDeadline === null ||
+          dto.applicationDeadline < job.applicationDeadline);
+      const applicationQuestions =
+        dto.applicationQuestions === undefined
+          ? job.applicationQuestions
+          : this.normalizeApplicationQuestions(dto.applicationQuestions);
+      const requiredDocuments =
+        dto.requiredDocuments === undefined
+          ? job.requiredDocuments
+          : this.normalizeRequiredDocuments(dto.requiredDocuments);
+      await Promise.all([
+        ...(dto.category !== undefined && dto.category !== job.category
+          ? [
+              this.platformConfiguration.assertTaxonomyValue(
+                "jobCategories",
+                dto.category,
+              ),
+            ]
+          : []),
+        ...(dto.industry !== undefined && dto.industry !== job.industry
+          ? [
+              this.platformConfiguration.assertTaxonomyValue(
+                "industries",
+                dto.industry,
+              ),
+            ]
+          : []),
+        ...(dto.employmentType !== undefined &&
+        dto.employmentType !== job.employmentType
+          ? [
+              this.platformConfiguration.assertTaxonomyValue(
+                "employmentTypes",
+                dto.employmentType,
+              ),
+            ]
+          : []),
+        ...(dto.workplaceType !== undefined &&
+        dto.workplaceType !== job.workplaceType
+          ? [
+              this.platformConfiguration.assertTaxonomyValue(
+                "workplaceTypes",
+                dto.workplaceType,
+              ),
+            ]
+          : []),
+      ]);
+      this.validateSalary(
+        dto.salaryMin === undefined ? job.salaryMin : dto.salaryMin,
+        dto.salaryMax === undefined ? job.salaryMax : dto.salaryMax,
       );
-    if (dto.requiredDocuments !== undefined)
-      job.requiredDocuments = this.normalizeRequiredDocuments(
-        dto.requiredDocuments,
+      const requiresReview =
+        jobApprovalRequired &&
+        (wasActive || job.moderationStatus === "approved") &&
+        [
+          context.organization.name !== job.company,
+          dto.title !== undefined && dto.title.trim() !== job.title,
+          dto.location !== undefined && dto.location.trim() !== job.location,
+          dto.category !== undefined &&
+            (dto.category?.trim() || null) !== job.category,
+          dto.industry !== undefined &&
+            (dto.industry?.trim() || null) !== job.industry,
+          dto.skills !== undefined &&
+            JSON.stringify(normalizeJobSkills(dto.skills)) !==
+              JSON.stringify(job.skills),
+          dto.preferredSkills !== undefined &&
+            JSON.stringify(normalizeJobSkills(dto.preferredSkills)) !==
+              JSON.stringify(job.preferredSkills),
+          dto.workplaceType !== undefined &&
+            dto.workplaceType.trim() !== job.workplaceType,
+          dto.employmentType !== undefined &&
+            dto.employmentType.trim() !== job.employmentType,
+          dto.salaryMin !== undefined && dto.salaryMin !== job.salaryMin,
+          dto.salaryMax !== undefined && dto.salaryMax !== job.salaryMax,
+          dto.salaryCurrency !== undefined &&
+            dto.salaryCurrency !== job.salaryCurrency,
+          dto.salaryPeriod !== undefined &&
+            dto.salaryPeriod !== job.salaryPeriod,
+          dto.applicationDeadline !== undefined &&
+            dto.applicationDeadline !== job.applicationDeadline,
+          dto.numberOfOpenings !== undefined &&
+            dto.numberOfOpenings !== job.numberOfOpenings,
+          dto.experience !== undefined &&
+            (dto.experience?.trim() || null) !== job.experience,
+          dto.description !== undefined &&
+            (dto.description?.trim() || null) !== job.description,
+          dto.applicationQuestions !== undefined &&
+            JSON.stringify(applicationQuestions) !==
+              JSON.stringify(
+                this.normalizeApplicationQuestions(
+                  job.applicationQuestions ?? [],
+                ),
+              ),
+          dto.requiredDocuments !== undefined &&
+            JSON.stringify(requiredDocuments) !==
+              JSON.stringify(
+                this.normalizeRequiredDocuments(job.requiredDocuments ?? []),
+              ),
+        ].some(Boolean);
+      if (dto.title !== undefined) job.title = dto.title.trim();
+      if (dto.location !== undefined) job.location = dto.location.trim();
+      if (dto.category !== undefined)
+        job.category = dto.category?.trim() || null;
+      if (dto.industry !== undefined)
+        job.industry = dto.industry?.trim() || null;
+      if (dto.skills !== undefined) job.skills = normalizeJobSkills(dto.skills);
+      if (dto.preferredSkills !== undefined)
+        job.preferredSkills = normalizeJobSkills(dto.preferredSkills);
+      if (dto.workplaceType !== undefined)
+        job.workplaceType = dto.workplaceType.trim();
+      if (dto.employmentType !== undefined)
+        job.employmentType = dto.employmentType.trim();
+      if (dto.salaryMin !== undefined) job.salaryMin = dto.salaryMin;
+      if (dto.salaryMax !== undefined) job.salaryMax = dto.salaryMax;
+      if (dto.salaryCurrency !== undefined)
+        job.salaryCurrency = dto.salaryCurrency;
+      if (dto.salaryPeriod !== undefined) job.salaryPeriod = dto.salaryPeriod;
+      if (dto.applicationDeadline !== undefined)
+        job.applicationDeadline = dto.applicationDeadline;
+      if (dto.numberOfOpenings !== undefined)
+        job.numberOfOpenings = dto.numberOfOpenings;
+      if (dto.experience !== undefined)
+        job.experience = dto.experience?.trim() || null;
+      if (dto.description !== undefined)
+        job.description = dto.description?.trim() || null;
+      if (dto.applicationQuestions !== undefined)
+        job.applicationQuestions = applicationQuestions;
+      if (dto.requiredDocuments !== undefined)
+        job.requiredDocuments = requiredDocuments;
+      job.company = context.organization.name;
+      if (
+        job.isActive &&
+        (dto.title !== undefined ||
+          dto.location !== undefined ||
+          dto.description !== undefined)
+      ) {
+        const readinessError = jobPublicationError(job);
+        if (readinessError) throw new BadRequestException(readinessError);
+      }
+      if (requiresReview) {
+        job.isActive = false;
+        job.moderationStatus = "pending_review";
+        job.moderationNote = null;
+      }
+      let cancelledFeaturedPlacements = 0;
+      if (shortenedDeadline) {
+        cancelledFeaturedPlacements = await this.cancelFeaturedPlacements(
+          manager,
+          job,
+          user.id,
+          "Job application deadline was shortened.",
+          jobDeadlineEndExclusive(job.applicationDeadline),
+        );
+      }
+      const renewed =
+        wasActive &&
+        wasExpired &&
+        !requiresReview &&
+        (!job.applicationDeadline ||
+          job.applicationDeadline >= currentJobDeadlineDate());
+      if (renewed) job.publishedAt = new Date();
+      const saved = await jobs.save(job);
+      await this.jobsService.syncSearchIndex(saved, manager);
+      if (renewed)
+        await this.jobsService.enqueueJobAlertGeneration(saved.id, manager, true);
+      await this.jobsService.recordJobRevision(
+        manager,
+        saved,
+        user.id,
+        requiresReview ? "submitted_for_review" : renewed ? "renewed" : "updated",
       );
-    job.company = context.organization.name;
-    if (
-      job.isActive &&
-      (dto.title !== undefined ||
-        dto.location !== undefined ||
-        dto.description !== undefined)
-    ) {
-      const readinessError = jobPublicationError(job);
-      if (readinessError) throw new BadRequestException(readinessError);
-    }
-    if (requiresReview) {
-      job.isActive = false;
-      job.moderationStatus = "pending_review";
-      job.moderationNote = null;
-    }
-    const saved = await this.dataSource.transaction(async (manager) => {
-      const updated = await manager.getRepository(Job).save(job);
-      await this.jobsService.syncSearchIndex(updated, manager);
-      return updated;
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.job_updated",
+          targetType: "job",
+          targetId: saved.id,
+          details: {
+            organizationId: context.organization.id,
+            reviewRequired: requiresReview,
+            renewed,
+          },
+        },
+        manager,
+      );
+      return {
+        saved,
+        requiresReview,
+        renewed,
+        cancelledFeaturedPlacements,
+      };
     });
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.job_updated",
-      targetType: "job",
-      targetId: job.id,
-      details: { organizationId: context.organization.id },
-    });
-    return { ...saved, reviewRequired: requiresReview };
+    const alertResult = result.renewed
+      ? await this.jobsService.processJobAlertAfterPublication(result.saved.id)
+      : undefined;
+    return {
+      ...result.saved,
+      reviewRequired: result.requiresReview,
+      renewed: result.renewed,
+      cancelledFeaturedPlacements: result.cancelledFeaturedPlacements,
+      ...(alertResult ? { alertResult } : {}),
+    };
+  }
+
+  async listJobRevisions(
+    user: AuthenticatedUser,
+    jobId: number,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, JOB_MANAGERS);
+    await this.findOrganizationJob(jobId, context.organization.id);
+    return this.jobsService.getJobRevisions(jobId);
   }
 
   async publishJob(
@@ -1308,7 +2145,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const { jobApprovalRequired } = await this.platformConfiguration.get();
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, JOB_MANAGERS);
-    const { job, published } = await this.dataSource.transaction(
+    const { job, published, alreadyPublished } = await this.dataSource.transaction(
       async (manager) => {
         const organization = await manager
           .getRepository(EmployerOrganization)
@@ -1325,7 +2162,8 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         });
         if (!job)
           throw new NotFoundException("Job was not found in this company.");
-        if (job.isActive) return { job, published: false };
+        if (job.isActive)
+          return { job, published: false, alreadyPublished: true };
         const readinessError = jobPublicationError(job);
         if (readinessError) throw new BadRequestException(readinessError);
         if (
@@ -1339,39 +2177,60 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         if (!jobApprovalRequired || job.moderationStatus === "approved") {
           job.moderationStatus = "approved";
           job.moderationNote = null;
-          await this.assertJobQuota(organization, jobs);
+          if (!job.paidPostingOrderId)
+            await this.assertJobQuota(organization, jobs);
           job.isActive = true;
         } else {
           job.moderationStatus = "pending_review";
           job.moderationNote = null;
           job.isActive = false;
         }
+        if (job.isActive) job.publishedAt = new Date();
         const publishedJob = await jobs.save(job);
         await this.jobsService.syncSearchIndex(publishedJob, manager);
         if (publishedJob.isActive) {
           await this.jobsService.enqueueJobAlertGeneration(
             publishedJob.id,
             manager,
+            true,
           );
         }
-        return { job: publishedJob, published: true };
+        const action = publishedJob.isActive
+          ? "employer.job_published"
+          : "employer.job_submitted_for_review";
+        await this.jobsService.recordJobRevision(
+          manager,
+          publishedJob,
+          user.id,
+          publishedJob.isActive ? "published" : "submitted_for_review",
+        );
+        await this.auditService.record(
+          {
+            actorUserId: user.id,
+            action,
+            targetType: "job",
+            targetId: publishedJob.id,
+            details: { organizationId: context.organization.id },
+          },
+          manager,
+        );
+        return {
+          job: publishedJob,
+          published: true,
+          alreadyPublished: false,
+        };
       },
     );
     if (!published || !job.isActive)
       return {
         job,
+        alreadyPublished,
         reviewRequired: job.moderationStatus === "pending_review",
         alertResult: { queued: 0, failed: 0 },
       };
-    const alertResult = await this.jobsService.processJobAlert(job.id);
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.job_published",
-      targetType: "job",
-      targetId: job.id,
-      details: { organizationId: context.organization.id },
-    });
-    return { job, alertResult };
+    const alertResult =
+      await this.jobsService.processJobAlertAfterPublication(job.id);
+    return { job, alreadyPublished: false, alertResult };
   }
 
   async closeJob(
@@ -1381,28 +2240,46 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, JOB_MANAGERS);
-    const saved = await this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const jobs = manager.getRepository(Job);
-      const job = await jobs.findOneBy({
-        id: jobId,
-        organizationId: context.organization.id,
+      const job = await jobs.findOne({
+        where: { id: jobId, organizationId: context.organization.id },
+        lock: { mode: "pessimistic_write" },
       });
       if (!job)
         throw new NotFoundException("Job was not found in this company.");
       job.isActive = false;
       job.moderationStatus = "closed";
+      const cancelledFeaturedPlacements = await this.cancelFeaturedPlacements(
+        manager,
+        job,
+        user.id,
+        "Job was closed by the employer.",
+      );
       const closed = await jobs.save(job);
       await this.jobsService.syncSearchIndex(closed, manager);
-      return closed;
+      await this.jobsService.recordJobRevision(
+        manager,
+        closed,
+        user.id,
+        "closed",
+      );
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.job_closed",
+          targetType: "job",
+          targetId: closed.id,
+          details: { organizationId: context.organization.id },
+        },
+        manager,
+      );
+      return { closed, cancelledFeaturedPlacements };
     });
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.job_closed",
-      targetType: "job",
-      targetId: saved.id,
-      details: { organizationId: context.organization.id },
-    });
-    return saved;
+    return {
+      ...result.closed,
+      cancelledFeaturedPlacements: result.cancelledFeaturedPlacements,
+    };
   }
 
   async createApplicationFileUrl(
@@ -1609,19 +2486,35 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       .skip((page - 1) * limit)
       .take(limit)
       .getManyAndCount();
+    const stageCounts = await this.applications
+      .createQueryBuilder("application")
+      .innerJoin("application.job", "job")
+      .select("application.status", "status")
+      .addSelect("COUNT(*)", "count")
+      .where("job.organizationId = :organizationId", {
+        organizationId: organization.id,
+      })
+      .groupBy("application.status")
+      .getRawMany<{ status: string; count: string }>();
     const applicationIds = items.map((application) => application.id);
     const messageCounts = applicationIds.length
       ? await this.messages
           .createQueryBuilder("message")
           .select("message.applicationId", "applicationId")
           .addSelect("COUNT(*)", "count")
+          .addSelect(
+            `COUNT(*) FILTER (WHERE message.senderUserId != :currentUserId AND message.employerReadAt IS NULL)`,
+            "unreadCount",
+          )
           .where("message.applicationId IN (:...applicationIds)", {
             applicationIds,
+            currentUserId: user.id,
           })
           .groupBy("message.applicationId")
           .getRawMany<{
             applicationId: number | string;
             count: number | string;
+            unreadCount: number | string;
           }>()
       : [];
     const messageCountByApplicationId = new Map(
@@ -1630,12 +2523,19 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         Number(entry.count),
       ]),
     );
+    const unreadMessageCountByApplicationId = new Map(
+      messageCounts.map((entry) => [
+        Number(entry.applicationId),
+        Number(entry.unreadCount ?? 0),
+      ]),
+    );
     const historyPromise: Promise<CandidateApplicationStatus[]> =
       applicationIds.length
         ? this.applicationStatuses.find({
             where: applicationIds.map((applicationId) => ({ applicationId })),
             relations: { changedBy: true },
             order: { createdAt: "ASC", id: "ASC" },
+            take: 100,
           })
         : Promise.resolve([]);
     const notesPromise: Promise<EmployerApplicationNote[]> =
@@ -1647,6 +2547,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             })),
             relations: { author: true },
             order: { createdAt: "ASC" },
+            take: 100,
           })
         : Promise.resolve([]);
     const tagsPromise: Promise<EmployerApplicationTag[]> = applicationIds.length
@@ -1654,8 +2555,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           where: applicationIds.map((applicationId) => ({
             organizationId: organization.id,
             applicationId,
+            removedAt: IsNull(),
           })),
           order: { label: "ASC" },
+          take: 100,
         })
       : Promise.resolve([]);
     const interviewsPromise: Promise<EmployerInterview[]> =
@@ -1666,7 +2569,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
               applicationId,
             })),
             relations: { interviewer: true },
-            order: { startsAt: "ASC" },
+            order: { startsAt: "DESC" },
           })
         : Promise.resolve([]);
     const [histories, notes, tags, interviews] = await Promise.all([
@@ -1824,13 +2727,20 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             : null;
         })(),
         messageCount: messageCountByApplicationId.get(application.id) ?? 0,
+        unreadMessageCount:
+          unreadMessageCountByApplicationId.get(application.id) ?? 0,
         internalNotes: notes
-          .filter((entry) => entry.applicationId === application.id)
+          .filter(
+            (entry) =>
+              entry.applicationId === application.id && !entry.deletedAt,
+          )
           .map((entry) => ({
             id: entry.id,
             note: entry.note,
             author: entry.author.displayName,
             createdAt: entry.createdAt,
+            updatedAt: entry.updatedAt,
+            canManage: entry.authorUserId === user.id,
           })),
         tags: tags
           .filter((entry) => entry.applicationId === application.id)
@@ -1863,6 +2773,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       total,
       page,
       limit,
+      stageCounts: stageCounts.map((entry) => ({
+        status: entry.status,
+        count: Number(entry.count),
+      })),
       applicationStages,
       scorecardCriteria: APPLICATION_SCORECARD_CRITERIA,
     };
@@ -1960,6 +2874,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       searchTerm && this.search
         ? await this.search.searchCandidateIds(searchTerm)
         : null;
+    const searchIndexFallback = Boolean(searchTerm && candidateSearchIds === null);
     const builder = this.candidateProfiles
       .createQueryBuilder("profile")
       .innerJoinAndSelect("profile.user", "candidate")
@@ -1973,9 +2888,12 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       builder.andWhere(compiledSearch.expression, compiledSearch.parameters);
     }
     if (candidateSearchIds?.length) {
-      builder.andWhere("profile.userId IN (:...candidateSearchIds)", {
-        candidateSearchIds,
-      });
+      builder.addSelect(
+        `CASE WHEN profile.userId IN (:...candidateSearchIds) THEN 0 ELSE 1 END`,
+        "candidateSearchIndexRank",
+      );
+      builder.setParameters({ candidateSearchIds });
+      builder.addOrderBy("candidateSearchIndexRank", "ASC");
     }
     if (compiledSearch?.rankExpression) {
       builder
@@ -2014,6 +2932,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       ),
     ]);
     const resumeCreditsUsed = Number(usage[0]?.used ?? 0);
+    const periodLimit = entitlements.resumeCredits;
     const unlockedCandidates = new Set(
       (usage[0]?.candidateIds ?? []).map(Number),
     );
@@ -2064,10 +2983,11 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       total,
       page,
       limit,
+      searchIndexFallback,
       resumeCredits: {
-        monthlyLimit: entitlements.resumeCredits,
+        monthlyLimit: periodLimit,
         used: resumeCreditsUsed,
-        remaining: Math.max(0, entitlements.resumeCredits - resumeCreditsUsed),
+        remaining: Math.max(0, periodLimit - resumeCreditsUsed),
       },
     };
   }
@@ -2385,11 +3305,9 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     if (!profile?.resumePath)
       throw new NotFoundException("This candidate has not shared a resume.");
 
-    const signedUrl = await this.fileStorage.createSignedUrl(
-      profile.resumePath,
-    );
     const periodKey = this.currentResumeCreditPeriod();
-    const newlyUnlocked = await this.dataSource.transaction(async (manager) => {
+    const effectiveEntitlements = await this.limitsFor(context.organization);
+    const unlock = await this.dataSource.transaction(async (manager) => {
       const organization = await manager
         .getRepository(EmployerOrganization)
         .findOne({
@@ -2422,9 +3340,13 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
          WHERE organization_id = $1 AND candidate_user_id = $2 AND period_key = $3`,
         [organization.id, candidateId, periodKey],
       )) as Array<{ id: number }>;
-      if (existing.length) return false;
+      if (existing.length)
+        return {
+          newlyUnlocked: false,
+          resumePath: currentProfile[0].resumePath,
+        };
 
-      const entitlements = await this.limitsFor(organization);
+      const entitlements = effectiveEntitlements;
       if (entitlements.resumeCredits < 1)
         throw new ForbiddenException(
           "Resume database access is not included in this plan.",
@@ -2447,7 +3369,11 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
          RETURNING id`,
         [organization.id, candidateId, user.id, periodKey],
       )) as Array<{ id: number }>;
-      if (!inserted.length) return false;
+      if (!inserted.length)
+        return {
+          newlyUnlocked: false,
+          resumePath: currentProfile[0].resumePath,
+        };
       await manager.query(
         `INSERT INTO employer_resume_credit_events (
            source_unlock_id, organization_id, candidate_user_id,
@@ -2465,8 +3391,20 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           entitlements.resumeCredits,
         ],
       );
-      return true;
+      return {
+        newlyUnlocked: true,
+        resumePath: currentProfile[0].resumePath,
+      };
     });
+    const resumeVersion = await this.dataSource
+      .getRepository(CandidateResumeVersion)
+      .findOne({
+        where: { storagePath: unlock.resumePath },
+        select: { id: true, contentSha256: true },
+      });
+    if (!resumeVersion)
+      throw new NotFoundException("The candidate resume version was not found.");
+    const signedUrl = await this.fileStorage.createSignedUrl(unlock.resumePath);
 
     await this.auditService.record({
       actorUserId: user.id,
@@ -2476,10 +3414,17 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       details: {
         organizationId: context.organization.id,
         periodKey,
-        newlyUnlocked,
+        newlyUnlocked: unlock.newlyUnlocked,
+        resumePath: unlock.resumePath,
+        resumeVersionId: resumeVersion.id,
+        contentSha256: resumeVersion.contentSha256,
       },
     });
-    return { resumeUrl: signedUrl, newlyUnlocked, periodKey };
+    return {
+      resumeUrl: signedUrl,
+      newlyUnlocked: unlock.newlyUnlocked,
+      periodKey,
+    };
   }
 
   async listCandidateSearches(
@@ -2490,11 +3435,33 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     this.requireRole(context.membership, APPLICATION_MANAGERS);
     return this.employerSavedSearches.find({
       where: [
-        { userId: user.id, organizationId: context.organization.id },
-        { isShared: true, organizationId: context.organization.id },
+        {
+          userId: user.id,
+          organizationId: context.organization.id,
+          viewType: "candidate",
+        },
+        {
+          isShared: true,
+          organizationId: context.organization.id,
+          viewType: "candidate",
+        },
       ],
       order: { createdAt: "DESC" },
       take: 50,
+    });
+  }
+
+  async candidateSavedSearchCount(
+    user: AuthenticatedUser,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    return this.employerSavedSearches.count({
+      where: {
+        userId: user.id,
+        organizationId: context.organization.id,
+      },
     });
   }
 
@@ -2509,17 +3476,43 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const query = dto.query.trim();
     if (!name || !query)
       throw new BadRequestException("Enter a name and a search expression.");
-    compileCandidateSearchQuery(query);
+    if (dto.viewType === "candidate") compileCandidateSearchQuery(query);
+    if (dto.viewType === "applicant") {
+      this.validateApplicantViewFilters(dto.filters);
+    }
     try {
-      const search = await this.employerSavedSearches.save(
-        this.employerSavedSearches.create({
-          organizationId: context.organization.id,
-          userId: user.id,
-          name,
-          query,
-          isShared: dto.shareWithTeam === true,
-        }),
-      );
+      const search = await this.dataSource.transaction(async (manager) => {
+        const organization = await manager
+          .getRepository(EmployerOrganization)
+          .findOne({
+            where: { id: context.organization.id },
+            lock: { mode: "pessimistic_write" },
+          });
+        if (!organization)
+          throw new NotFoundException("Company workspace was not found.");
+        const repository = manager.getRepository(EmployerSavedSearch);
+        const savedCount = await repository.count({
+          where: {
+            organizationId: context.organization.id,
+            userId: user.id,
+          },
+        });
+        if (savedCount >= 50)
+          throw new ConflictException(
+            "This company account has reached the 50 saved-search limit.",
+          );
+        return repository.save(
+          repository.create({
+            organizationId: context.organization.id,
+            userId: user.id,
+            name,
+            query,
+            isShared: dto.shareWithTeam === true,
+            filters: dto.filters ?? {},
+            viewType: dto.viewType ?? "candidate",
+          }),
+        );
+      });
       await this.auditService.record({
         actorUserId: user.id,
         action: "employer.candidate_search_saved",
@@ -2551,7 +3544,9 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     if (
       dto.name === undefined &&
       dto.query === undefined &&
-      dto.shareWithTeam === undefined
+      dto.shareWithTeam === undefined &&
+      dto.filters === undefined &&
+      dto.viewType === undefined
     ) {
       throw new BadRequestException("Change at least one saved-search field.");
     }
@@ -2562,14 +3557,23 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     });
     if (!saved)
       throw new NotFoundException("Saved candidate search was not found.");
+    if (dto.viewType !== undefined && dto.viewType !== saved.viewType)
+      throw new BadRequestException(
+        "Saved search type cannot be changed. Create a new view instead.",
+      );
     const name = dto.name === undefined ? saved.name : dto.name.trim();
     const query = dto.query === undefined ? saved.query : dto.query.trim();
     if (!name || !query)
       throw new BadRequestException("Enter a name and a search expression.");
-    compileCandidateSearchQuery(query);
+    if ((dto.viewType ?? saved.viewType) === "candidate")
+      compileCandidateSearchQuery(query);
+    if ((dto.viewType ?? saved.viewType) === "applicant")
+      this.validateApplicantViewFilters(dto.filters ?? saved.filters);
     saved.name = name;
     saved.query = query;
     if (dto.shareWithTeam !== undefined) saved.isShared = dto.shareWithTeam;
+    if (dto.filters !== undefined) saved.filters = dto.filters;
+    if (dto.viewType !== undefined) saved.viewType = dto.viewType;
     try {
       const updated = await this.employerSavedSearches.save(saved);
       await this.auditService.record({
@@ -2617,6 +3621,59 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       details: { organizationId: context.organization.id },
     });
     return { success: true };
+  }
+
+  private validateApplicantViewFilters(
+    filters: Record<string, string | number | null> | undefined,
+  ) {
+    if (!filters) throw new BadRequestException("Applicant filters are required.");
+    const allowed = new Set([
+      "q",
+      "status",
+      "jobId",
+      "assignee",
+      "tag",
+      "from",
+      "to",
+      "sort",
+      "viewName",
+    ]);
+    const unknown = Object.keys(filters).filter((key) => !allowed.has(key));
+    if (unknown.length)
+      throw new BadRequestException("This applicant view contains unsupported filters.");
+    const serializedSize = Buffer.byteLength(JSON.stringify(filters), "utf8");
+    if (serializedSize > 4_096)
+      throw new BadRequestException("Applicant filters are too large.");
+    if (typeof filters.q === "string" && filters.q.length > 120)
+      throw new BadRequestException("Applicant search text is too long.");
+    if (typeof filters.tag === "string" && filters.tag.length > 40)
+      throw new BadRequestException("Applicant tag filters are too long.");
+    if (
+      filters.status !== undefined &&
+      typeof filters.status !== "string"
+    )
+      throw new BadRequestException("Applicant status filter is invalid.");
+    if (
+      filters.sort !== undefined &&
+      !["newest", "oldest", "name"].includes(String(filters.sort))
+    )
+      throw new BadRequestException("Applicant sort filter is invalid.");
+    if (
+      filters.assignee !== undefined &&
+      typeof filters.assignee === "string" &&
+      !/^(all|mine|unassigned|[1-9]\d*)$/.test(filters.assignee)
+    )
+      throw new BadRequestException("Applicant assignee filter is invalid.");
+    if (
+      filters.from &&
+      !/^\\d{4}-\\d{2}-\\d{2}$/.test(String(filters.from))
+    )
+      throw new BadRequestException("Applicant start date is invalid.");
+    if (
+      filters.to &&
+      !/^\\d{4}-\\d{2}-\\d{2}$/.test(String(filters.to))
+    )
+      throw new BadRequestException("Applicant end date is invalid.");
   }
 
   private parseCandidateSkills(value: string): string[] {
@@ -2953,6 +4010,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     applicationId: number,
     requestedPage = 1,
     requestedLimit = 25,
+    requestedBeforeId = 0,
     organizationId?: number,
   ) {
     const context = await this.getContext(user.id, organizationId);
@@ -2963,13 +4021,26 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     );
     const page = Math.max(1, requestedPage);
     const limit = Math.min(100, Math.max(1, requestedLimit));
+    const where = requestedBeforeId
+      ? { applicationId, id: LessThan(requestedBeforeId) }
+      : { applicationId };
     const [items, total] = await this.messages.findAndCount({
-      where: { applicationId },
+      where,
       relations: { sender: true },
       order: { createdAt: "DESC", id: "DESC" },
       skip: (page - 1) * limit,
       take: limit,
     });
+    if (items.length) {
+      await this.messages
+        .createQueryBuilder()
+        .update(CandidateApplicationMessage)
+        .set({ employerReadAt: new Date() })
+        .where("applicationId = :applicationId", { applicationId })
+        .andWhere("senderUserId != :userId", { userId: user.id })
+        .andWhere("employerReadAt IS NULL")
+        .execute();
+    }
     return {
       items: items.reverse().map((message) => ({
         id: message.id,
@@ -2977,18 +4048,20 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         senderUserId: message.senderUserId,
         senderName: message.sender.displayName,
         createdAt: message.createdAt,
+        readAt: message.employerReadAt,
       })),
       total,
       page,
       limit,
       hasMore: page * limit < total,
+      nextBeforeId: items.length ? items[0].id : null,
     };
   }
 
   async sendApplicationMessage(
     user: AuthenticatedUser,
     applicationId: number,
-    dto: { message: string },
+    dto: { message: string; idempotencyKey?: string },
     organizationId?: number,
   ) {
     const context = await this.getContext(user.id, organizationId);
@@ -3003,11 +4076,30 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     );
     const message = await this.dataSource.transaction(async (manager) => {
       const messages = manager.getRepository(CandidateApplicationMessage);
+      const idempotencyKey = dto.idempotencyKey;
+      if (idempotencyKey) {
+        const existing = await messages.findOne({
+          where: {
+            applicationId,
+            senderUserId: user.id,
+            idempotencyKey,
+          },
+        });
+        if (existing) {
+          if (existing.message !== messageText) {
+            throw new ConflictException(
+              "This message retry key has already been used for different content.",
+            );
+          }
+          return existing;
+        }
+      }
       const savedMessage = await messages.save(
         messages.create({
           applicationId,
           senderUserId: user.id,
           message: messageText,
+          idempotencyKey: idempotencyKey ?? null,
         }),
       );
       const notifications = manager.getRepository(UserNotification);
@@ -3083,6 +4175,65 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  async updateApplicationNote(
+    user: AuthenticatedUser,
+    applicationId: number,
+    noteId: number,
+    dto: CreateEmployerNoteDto,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    const noteText = dto.note.trim();
+    if (!noteText)
+      throw new BadRequestException("Write a note before saving it.");
+    const note = await this.notes.findOneBy({
+      id: noteId,
+      organizationId: context.organization.id,
+      applicationId,
+      deletedAt: IsNull(),
+    });
+    if (!note) throw new NotFoundException("Internal note was not found.");
+    note.note = noteText;
+    note.updatedAt = new Date();
+    const saved = await this.notes.save(note);
+    await this.auditService.record({
+      actorUserId: user.id,
+      action: "employer.application_note_updated",
+      targetType: "application",
+      targetId: applicationId,
+      details: { organizationId: context.organization.id, noteId },
+    });
+    return { id: saved.id, note: saved.note, updatedAt: saved.updatedAt };
+  }
+
+  async deleteApplicationNote(
+    user: AuthenticatedUser,
+    applicationId: number,
+    noteId: number,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    const note = await this.notes.findOneBy({
+      id: noteId,
+      organizationId: context.organization.id,
+      applicationId,
+      deletedAt: IsNull(),
+    });
+    if (!note) return { success: true, alreadyDeleted: true };
+    note.deletedAt = new Date();
+    await this.notes.save(note);
+    await this.auditService.record({
+      actorUserId: user.id,
+      action: "employer.application_note_deleted",
+      targetType: "application",
+      targetId: applicationId,
+      details: { organizationId: context.organization.id, noteId },
+    });
+    return { success: true, alreadyDeleted: false };
+  }
+
   async addApplicationTag(
     user: AuthenticatedUser,
     applicationId: number,
@@ -3097,12 +4248,26 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     );
     const normalized = label.trim().toLowerCase();
     if (!normalized) throw new BadRequestException("Enter a non-blank tag.");
+    const catalogEntry = await this.tagCatalog.findOneBy({
+      organizationId: context.organization.id,
+      label: normalized,
+    });
+    if (!catalogEntry) {
+      await this.tagCatalog.save(
+        this.tagCatalog.create({
+          organizationId: context.organization.id,
+          label: normalized,
+          color: "#6e56cf",
+        }),
+      );
+    }
     const existing = await this.tags.findOneBy({
       organizationId: context.organization.id,
       applicationId,
       label: normalized,
     });
-    if (existing) return { id: existing.id, label: existing.label };
+    if (existing)
+      return { id: existing.id, label: existing.label, alreadyAdded: true };
     const tag = await this.tags.save(
       this.tags.create({
         organizationId: context.organization.id,
@@ -3118,7 +4283,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       targetId: applicationId,
       details: { organizationId: context.organization.id, tagId: tag.id },
     });
-    return { id: tag.id, label: tag.label };
+    return { id: tag.id, label: tag.label, alreadyAdded: false };
   }
 
   async removeApplicationTag(
@@ -3129,12 +4294,15 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, APPLICATION_MANAGERS);
-    const result = await this.tags.delete({
+    const tag = await this.tags.findOneBy({
       id: tagId,
       applicationId,
       organizationId: context.organization.id,
+      removedAt: IsNull(),
     });
-    if (!result.affected) throw new NotFoundException("Tag was not found");
+    if (!tag) return { success: true, alreadyRemoved: true };
+    tag.removedAt = new Date();
+    await this.tags.save(tag);
     await this.auditService.record({
       actorUserId: user.id,
       action: "employer.application_tag_removed",
@@ -3142,7 +4310,81 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       targetId: applicationId,
       details: { organizationId: context.organization.id, tagId },
     });
-    return { success: true };
+    return { success: true, alreadyRemoved: false };
+  }
+
+  async applicationTagCatalog(
+    user: AuthenticatedUser,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    const entries = await this.tagCatalog.find({
+      where: { organizationId: context.organization.id },
+      order: { label: "ASC" },
+      take: 100,
+    });
+    return entries.map((entry) => ({
+      id: entry.id,
+      label: entry.label,
+      color: entry.color,
+    }));
+  }
+
+  async updateApplicationTagCatalogColor(
+    user: AuthenticatedUser,
+    tagId: number,
+    color: string,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    const entry = await this.tagCatalog.findOneBy({
+      id: tagId,
+      organizationId: context.organization.id,
+    });
+    if (!entry) throw new NotFoundException("Application tag was not found.");
+    entry.color = color;
+    const saved = await this.tagCatalog.save(entry);
+    await this.auditService.record({
+      actorUserId: user.id,
+      action: "employer.application_tag_color_updated",
+      targetType: "employer_application_tag",
+      targetId: saved.id,
+      details: { organizationId: context.organization.id, color },
+    });
+    return { id: saved.id, label: saved.label, color: saved.color };
+  }
+
+  async applicationActivity(
+    user: AuthenticatedUser,
+    applicationId: number,
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    await this.assertApplicationBelongsToOrganization(
+      applicationId,
+      context.organization.id,
+    );
+    const activity = await this.auditService.list(1, 100, {
+      targetType: "application",
+      targetId: String(applicationId),
+    });
+    const items = activity.items;
+    const total = activity.total;
+    return {
+      items: items.filter((item) =>
+        [
+          "employer.application_note_added",
+          "employer.application_note_updated",
+          "employer.application_note_deleted",
+          "employer.application_tag_added",
+          "employer.application_tag_removed",
+        ].includes(item.action),
+      ),
+      total,
+    };
   }
 
   async createInterview(
@@ -3424,6 +4666,22 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException(
         "Only scheduled interviews can be cancelled.",
       );
+    const applicationHistory = await this.applicationStatuses.find({
+      where: { applicationId: interview.applicationId },
+      order: { createdAt: "DESC", id: "DESC" },
+      take: 10,
+    });
+    const priorInterviewEntry = applicationHistory.find(
+      (entry) => entry.toStatus === "interview",
+    );
+    const remainingScheduled = await this.interviews.count({
+      where: {
+        applicationId: interview.applicationId,
+        organizationId: context.organization.id,
+        status: "scheduled",
+        id: Not(interview.id),
+      },
+    });
     interview.status = "cancelled";
     const saved = await this.interviews.save(interview);
     let calendarStatus: "deleted" | "disabled" | "failed" = "disabled";
@@ -3444,6 +4702,25 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       interview.applicationId,
       context.organization.id,
     );
+    if (
+      priorInterviewEntry?.fromStatus &&
+      application.status === "interview" &&
+      remainingScheduled === 0
+    ) {
+      await this.applications.update(application.id, {
+        status: priorInterviewEntry.fromStatus,
+      });
+      application.status = priorInterviewEntry.fromStatus;
+      await this.applicationStatuses.save(
+        this.applicationStatuses.create({
+          applicationId: application.id,
+          fromStatus: "interview",
+          toStatus: priorInterviewEntry.fromStatus,
+          note: "Application returned to its prior stage after the final scheduled interview was cancelled.",
+          changedByUserId: user.id,
+        }),
+      );
+    }
     let notificationStatus: "queued" | "disabled" | "failed" = "disabled";
     const candidateProfile = await this.dataSource
       .getRepository(CandidateProfile)
@@ -3541,6 +4818,14 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     if (!interview) throw new NotFoundException("Interview was not found.");
     if (interview.status !== "scheduled")
       throw new ConflictException("Only scheduled interviews can be changed.");
+    if (
+      interview.candidateResponse !== "pending" &&
+      dto.startsAt &&
+      new Date(dto.startsAt).getTime() !== interview.startsAt.getTime()
+    )
+      throw new ConflictException(
+        "A candidate response must be reset before changing the interview time.",
+      );
     const interviewerUserId =
       dto.interviewerUserId ?? interview.interviewerUserId;
     const existingParticipantRows = await this.interviewParticipants.find({
@@ -3769,16 +5054,62 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         throw new ConflictException(
           "Only scheduled interviews can be completed.",
         );
-      if (interview.startsAt > new Date())
+      const endsAt = new Date(
+        interview.startsAt.getTime() + interview.durationMinutes * 60_000,
+      );
+      if (endsAt > new Date())
         throw new BadRequestException(
-          "An interview cannot be completed before its scheduled start time.",
+          "An interview can only be completed after its scheduled duration.",
         );
       interview.status = "completed";
+      interview.feedbackDueAt = new Date(
+        Date.now() + 7 * 24 * 60 * 60 * 1000,
+      );
       const saved = await interviews.save(interview);
       await this.auditService.record(
         {
           actorUserId: user.id,
           action: "employer.interview_completed",
+          targetType: "interview",
+          targetId: saved.id,
+          details: { organizationId: context.organization.id },
+        },
+        manager,
+      );
+      return saved;
+    });
+  }
+
+  async markInterviewNoShow(
+    user: AuthenticatedUser,
+    interviewId: number,
+    outcome: "candidate_no_show" | "employer_no_show",
+    organizationId?: number,
+  ) {
+    const context = await this.getContext(user.id, organizationId);
+    this.requireRole(context.membership, APPLICATION_MANAGERS);
+    return this.dataSource.transaction(async (manager) => {
+      const interviews = manager.getRepository(EmployerInterview);
+      const interview = await interviews.findOne({
+        where: { id: interviewId, organizationId: context.organization.id },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!interview) throw new NotFoundException("Interview was not found.");
+      if (interview.status !== "scheduled")
+        throw new ConflictException("Only scheduled interviews can be updated.");
+      const endsAt = new Date(
+        interview.startsAt.getTime() + interview.durationMinutes * 60_000,
+      );
+      if (endsAt > new Date())
+        throw new BadRequestException(
+          "A no-show outcome can only be recorded after the scheduled duration.",
+        );
+      interview.status = outcome;
+      const saved = await interviews.save(interview);
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: `employer.interview_${outcome}`,
           targetType: "interview",
           targetId: saved.id,
           details: { organizationId: context.organization.id },
@@ -3812,6 +5143,13 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         throw new ConflictException(
           "Evaluator feedback can be saved after the interview is completed.",
         );
+      if (
+        interview.feedbackDueAt &&
+        interview.feedbackDueAt < new Date()
+      )
+        throw new ConflictException(
+          "The evaluator feedback deadline has passed.",
+        );
       const participants = await manager
         .getRepository(EmployerInterviewParticipant)
         .find({ where: { interviewId } });
@@ -3835,6 +5173,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         interviewId,
         reviewerUserId: user.id,
       });
+      if (existing && dto.revision !== undefined && dto.revision !== existing.revision)
+        throw new ConflictException(
+          "This feedback changed after you opened it. Reload and try again.",
+        );
       const saved = await feedbackRepository.save(
         feedbackRepository.create({
           ...(existing ?? {}),
@@ -3844,6 +5186,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           scores,
           recommendation: dto.recommendation,
           notes: dto.notes?.trim() || null,
+          revision: (existing?.revision ?? 0) + 1,
         }),
       );
       await this.auditService.record(
@@ -3879,7 +5222,13 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const [items, total] = await this.interviews.findAndCount({
       where: {
         organizationId: organization.id,
-        status: "scheduled",
+        status: In([
+          "scheduled",
+          "completed",
+          "cancelled",
+          "candidate_no_show",
+          "employer_no_show",
+        ]),
       },
       relations: { application: { job: true, user: true }, interviewer: true },
       order: { startsAt: "ASC" },
@@ -4016,14 +5365,12 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     const tokenHash = this.hashToken(token);
     const member = await this.dataSource.transaction(async (manager) => {
-      const organization = await manager
-        .getRepository(EmployerOrganization)
-        .findOne({
-          where: { id: context.organization.id },
-          lock: { mode: "pessimistic_write" },
-        });
-      if (!organization)
-        throw new NotFoundException("Company workspace was not found.");
+      const { organization } = await this.lockOrganizationForMember(
+        manager,
+        user.id,
+        context.organization.id,
+        TEAM_MANAGERS,
+      );
       const members = manager.getRepository(EmployerOrganizationMember);
       const now = new Date();
       const current = await members.findOne({
@@ -4152,6 +5499,12 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const tokenHash = this.hashToken(token);
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     const updated = await this.dataSource.transaction(async (manager) => {
+      await this.lockOrganizationForMember(
+        manager,
+        user.id,
+        context.organization.id,
+        TEAM_MANAGERS,
+      );
       const member = await manager
         .getRepository(EmployerOrganizationMember)
         .findOne({
@@ -4256,43 +5609,52 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
 
   async acceptTeamInvite(user: AuthenticatedUser, token: string) {
     await this.assertEmployerAccess(user.id, false);
-    const member = await this.members.findOne({
-      where: {
-        invitationTokenHash: this.hashToken(token),
-        status: "invited",
-        invitationExpiresAt: MoreThan(new Date()),
-      },
-      relations: { organization: true },
-    });
-    if (!member)
-      throw new NotFoundException(
-        "This team invitation is invalid or expired.",
+    const member = await this.dataSource.transaction(async (manager) => {
+      const members = manager.getRepository(EmployerOrganizationMember);
+      const current = await members.findOne({
+        where: {
+          invitationTokenHash: this.hashToken(token),
+          status: "invited",
+          invitationExpiresAt: MoreThan(new Date()),
+        },
+        relations: { organization: true },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!current)
+        throw new NotFoundException(
+          "This team invitation is invalid, expired, or no longer active.",
+        );
+      if (current.email.toLowerCase() !== user.email.toLowerCase())
+        throw new ForbiddenException(
+          "Sign in with the email address this invitation was sent to.",
+        );
+      current.userId = user.id;
+      current.status = "active";
+      current.invitationTokenHash = null;
+      current.invitationExpiresAt = null;
+      await members.save(current);
+      await this.addNotification(
+        user.id,
+        "team_invitation_accepted",
+        "Company invitation accepted",
+        `You joined ${current.organization.name}.`,
+        "/#dashboard",
+        manager,
       );
-    if (member.email.toLowerCase() !== user.email.toLowerCase())
-      throw new ForbiddenException(
-        "Sign in with the email address this invitation was sent to.",
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action: "employer.team_invitation_accepted",
+          targetType: "employer_organization_member",
+          targetId: current.id,
+          details: {
+            organizationId: current.organizationId,
+            role: current.role,
+          },
+        },
+        manager,
       );
-    member.userId = user.id;
-    member.status = "active";
-    member.invitationTokenHash = null;
-    member.invitationExpiresAt = null;
-    await this.members.save(member);
-    await this.addNotification(
-      user.id,
-      "team_invitation_accepted",
-      "Company invitation accepted",
-      `You joined ${member.organization.name}.`,
-      "/#dashboard",
-    );
-    await this.auditService.record({
-      actorUserId: user.id,
-      action: "employer.team_invitation_accepted",
-      targetType: "employer_organization_member",
-      targetId: member.id,
-      details: {
-        organizationId: member.organizationId,
-        role: member.role,
-      },
+      return current;
     });
     return {
       organizationId: member.organizationId,
@@ -4308,45 +5670,61 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
   ) {
     const context = await this.getContext(user.id, organizationId);
     this.requireRole(context.membership, TEAM_MANAGERS);
-    const member = await this.members.findOneBy({
-      id: memberId,
-      organizationId: context.organization.id,
-    });
-    if (!member) throw new NotFoundException("Team member was not found.");
-    if (member.role === OrganizationMemberRole.OWNER)
-      throw new BadRequestException(
-        "The company owner role cannot be changed.",
+    const member = await this.dataSource.transaction(async (manager) => {
+      await this.lockOrganizationForMember(
+        manager,
+        user.id,
+        context.organization.id,
+        TEAM_MANAGERS,
       );
-    if (member.userId === user.id)
-      throw new BadRequestException(
-        "You cannot remove or change your own team access.",
+      const members = manager.getRepository(EmployerOrganizationMember);
+      const current = await members.findOne({
+        where: {
+          id: memberId,
+          organizationId: context.organization.id,
+        },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!current) throw new NotFoundException("Team member was not found.");
+      if (current.role === OrganizationMemberRole.OWNER)
+        throw new BadRequestException(
+          "The company owner role cannot be changed.",
+        );
+      if (current.userId === user.id)
+        throw new BadRequestException(
+          "You cannot remove or change your own team access.",
+        );
+      if (dto.role === "removed") {
+        current.status = "removed";
+        current.invitationTokenHash = null;
+        current.invitationExpiresAt = null;
+      } else {
+        const roles: Record<
+          Exclude<UpdateTeamMemberDto["role"], "removed">,
+          OrganizationMemberRole
+        > = {
+          admin: OrganizationMemberRole.ADMIN,
+          recruiter: OrganizationMemberRole.RECRUITER,
+          hiring_manager: OrganizationMemberRole.HIRING_MANAGER,
+          billing: OrganizationMemberRole.BILLING,
+        };
+        current.role = roles[dto.role];
+      }
+      await members.save(current);
+      await this.auditService.record(
+        {
+          actorUserId: user.id,
+          action:
+            dto.role === "removed"
+              ? "employer.team_member_removed"
+              : "employer.team_role_changed",
+          targetType: "employer_organization_member",
+          targetId: current.id,
+          details: { organizationId: context.organization.id, role: dto.role },
+        },
+        manager,
       );
-    if (dto.role === "removed") {
-      member.status = "removed";
-      member.invitationTokenHash = null;
-      member.invitationExpiresAt = null;
-    } else {
-      const roles: Record<
-        Exclude<UpdateTeamMemberDto["role"], "removed">,
-        OrganizationMemberRole
-      > = {
-        admin: OrganizationMemberRole.ADMIN,
-        recruiter: OrganizationMemberRole.RECRUITER,
-        hiring_manager: OrganizationMemberRole.HIRING_MANAGER,
-        billing: OrganizationMemberRole.BILLING,
-      };
-      member.role = roles[dto.role];
-    }
-    await this.members.save(member);
-    await this.auditService.record({
-      actorUserId: user.id,
-      action:
-        dto.role === "removed"
-          ? "employer.team_member_removed"
-          : "employer.team_role_changed",
-      targetType: "employer_organization_member",
-      targetId: member.id,
-      details: { organizationId: context.organization.id, role: dto.role },
+      return current;
     });
     return {
       id: member.id,
@@ -4368,23 +5746,14 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       );
     }
     const transferred = await this.dataSource.transaction(async (manager) => {
-      const organizations = manager.getRepository(EmployerOrganization);
-      const organization = await organizations.findOne({
-        where: { id: context.organization.id },
-        lock: { mode: "pessimistic_write" },
-      });
-      if (!organization)
-        throw new NotFoundException("Company workspace was not found.");
+      const { organization, membership: currentOwner } =
+        await this.lockOrganizationForMember(
+          manager,
+          user.id,
+          context.organization.id,
+          [OrganizationMemberRole.OWNER],
+        );
       const members = manager.getRepository(EmployerOrganizationMember);
-      const currentOwner = await members.findOne({
-        where: {
-          id: context.membership.id,
-          organizationId: organization.id,
-          role: OrganizationMemberRole.OWNER,
-          status: "active",
-        },
-        lock: { mode: "pessimistic_write" },
-      });
       const nextOwner = await members.findOne({
         where: {
           id: memberId,
@@ -4400,6 +5769,23 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       ) {
         throw new BadRequestException(
           "Choose an active, non-owner member of this company.",
+        );
+      }
+      const nextOwnerUser = nextOwner.userId
+        ? await manager.getRepository(User).findOne({
+            where: { id: nextOwner.userId },
+            lock: { mode: "pessimistic_write" },
+          })
+        : null;
+      if (
+        !nextOwnerUser ||
+        nextOwnerUser.role !== UserRole.EMPLOYER ||
+        !nextOwnerUser.isActive ||
+        !nextOwnerUser.emailVerified ||
+        nextOwnerUser.employerApprovalStatus !== EmployerApprovalStatus.APPROVED
+      ) {
+        throw new BadRequestException(
+          "Ownership can only be transferred to an active, email-verified, approved employer account.",
         );
       }
       currentOwner.role = OrganizationMemberRole.ADMIN;
@@ -4478,17 +5864,28 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           )[0]?.total ?? 0,
         )
       : 0;
+    const maxPage = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, maxPage);
     const payments = canManage
       ? await this.dataSource.query(
           `SELECT id, plan_key AS "planKey",
                   ROUND(amount_paise::numeric / 100, 2)::text AS amount,
                   amount_paise::text AS "amountPaise", currency,
+                  razorpay_payment_id AS "paymentReference",
+                  COALESCE((
+                    SELECT SUM(refund.amount_paise)
+                    FROM payment_refunds refund
+                    WHERE refund.payment_source = 'employer'
+                      AND refund.payment_reference =
+                        employer_subscription_payments.razorpay_payment_id
+                      AND refund.status = 'processed'
+                  ), 0)::text AS "refundedPaise",
                   invoice_id AS "invoiceId", paid_at AS "paidAt"
            FROM employer_subscription_payments
            WHERE organization_id = $1
            ORDER BY paid_at DESC, id DESC
            LIMIT $2 OFFSET $3`,
-          [organization.id, limit, (page - 1) * limit],
+          [organization.id, limit, (safePage - 1) * limit],
         )
       : [];
     return {
@@ -4510,7 +5907,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         taxId: organization.billingTaxId,
         address: organization.billingAddress,
       },
-      paymentHistory: { page, limit, total },
+      paymentHistory: { page: safePage, limit, total, maxPage },
       checkoutReady: Boolean(
         credentials.enabled && credentials.keyId && credentials.apiSecret,
       ),
@@ -4578,11 +5975,19 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       OrganizationMemberRole.BILLING,
     ]);
     const payments = (await this.dataSource.query(
-      `SELECT invoice_id AS "invoiceId"
+      `SELECT invoice_id AS "invoiceId",
+              razorpay_payment_id AS "paymentReference",
+              amount_paise AS "amountPaise",
+              currency
        FROM employer_subscription_payments
        WHERE id = $1 AND organization_id = $2`,
       [paymentId, context.organization.id],
-    )) as Array<{ invoiceId: string | null }>;
+    )) as Array<{
+      invoiceId: string | null;
+      paymentReference: string;
+      amountPaise: string;
+      currency: string;
+    }>;
     const invoiceId = payments[0]?.invoiceId;
     if (!invoiceId)
       throw new NotFoundException(
@@ -4623,6 +6028,40 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       targetId: paymentId,
       details: { organizationId: context.organization.id },
     });
+    await this.dataSource.query(
+      `INSERT INTO payment_invoices (
+         invoice_number, payment_source, payment_reference,
+         billing_name, billing_email, gstin,
+         taxable_amount_paise, tax_rate_basis_points,
+         tax_amount_paise, total_amount_paise,
+         provider_invoice_id, provider_short_url,
+         provider_invoice_status, provider_issued_at,
+         provider_url_expires_at
+       )
+       VALUES ($1, 'employer', $2, $3, $4, $5, $6, 0, 0, $6,
+               $7, $8, $9, $10, $11)
+       ON CONFLICT (invoice_number) DO UPDATE SET
+         provider_short_url = EXCLUDED.provider_short_url,
+         provider_invoice_status = EXCLUDED.provider_invoice_status,
+         provider_issued_at = EXCLUDED.provider_issued_at,
+         provider_url_expires_at = EXCLUDED.provider_url_expires_at`,
+      [
+        invoiceId,
+        payments[0].paymentReference,
+        context.organization.billingLegalName ||
+          context.organization.name,
+        context.organization.billingEmail || user.email,
+        context.organization.billingTaxId,
+        Number(payments[0].amountPaise),
+        invoiceId,
+        invoiceUrl.toString(),
+        typeof invoice.status === "string" ? invoice.status : null,
+        typeof invoice.issued_at === "number"
+          ? new Date(invoice.issued_at * 1000)
+          : null,
+        null,
+      ],
+    );
     return { invoiceUrl: invoiceUrl.toString() };
   }
 
@@ -4877,6 +6316,21 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       { method: "GET" },
     );
     const subscription = await this.readProviderResponse(response);
+    const paymentResponse = await this.razorpayRequest(
+      `/payments/${encodeURIComponent(payload.razorpay_payment_id)}`,
+      { method: "GET" },
+    );
+    const payment = await this.readProviderResponse(paymentResponse);
+    if (
+      payment.id !== payload.razorpay_payment_id ||
+      payment.subscription_id !== payload.razorpay_subscription_id ||
+      payment.status !== "captured" ||
+      typeof payment.amount !== "number" ||
+      typeof payment.currency !== "string"
+    )
+      throw new ForbiddenException(
+        "Razorpay captured-payment evidence could not be confirmed.",
+      );
     const subscriptionNotes = asJsonObject(subscription.notes);
     if (subscription.id !== payload.razorpay_subscription_id)
       throw new ForbiddenException(
@@ -4908,16 +6362,20 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         throw new ForbiddenException(
           "The Razorpay subscription plan does not match this company.",
         );
-      const planSnapshot = await this.subscriptionPlanSnapshot(planKey);
+      const planSnapshot =
+        isPending || !organization.subscriptionPlanSnapshot
+          ? await this.subscriptionPlanSnapshot(planKey)
+          : organization.subscriptionPlanSnapshot;
       if (!planSnapshot || subscription.plan_id !== planSnapshot.razorpayPlanId)
         throw new ForbiddenException(
-          "The Razorpay subscription plan does not match the configured plan.",
+          "The Razorpay subscription plan does not match the saved plan entitlement.",
         );
       if (subscription.status === "active") {
         organization.planKey = planKey;
         organization.subscriptionStatus = "active";
         organization.razorpaySubscriptionId = payload.razorpay_subscription_id;
-        organization.subscriptionPlanSnapshot = planSnapshot;
+        if (isPending || !organization.subscriptionPlanSnapshot)
+          organization.subscriptionPlanSnapshot = planSnapshot;
         organization.pastDueStartedAt = null;
         organization.pendingPlanKey = null;
         organization.pendingRazorpaySubscriptionId = null;
@@ -4970,8 +6428,22 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       },
     );
     await this.readProviderResponse(response);
-    context.organization.subscriptionStatus = "cancel_pending";
-    await this.organizations.save(context.organization);
+    await this.dataSource.transaction(async (manager) => {
+      const organization = await manager
+        .getRepository(EmployerOrganization)
+        .findOne({
+          where: { id: context.organization.id },
+          lock: { mode: "pessimistic_write" },
+        });
+      if (!organization)
+        throw new NotFoundException("Company workspace was not found.");
+      if (organization.razorpaySubscriptionId !== subscriptionId)
+        throw new ConflictException(
+          "The subscription changed before cancellation could be saved.",
+        );
+      organization.subscriptionStatus = "cancel_pending";
+      await manager.getRepository(EmployerOrganization).save(organization);
+    });
     await this.auditService.record({
       actorUserId: user.id,
       action: "employer.subscription_cancellation_requested",
@@ -4988,7 +6460,16 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       .where(
         "organization.razorpaySubscriptionId IS NOT NULL OR organization.pendingRazorpaySubscriptionId IS NOT NULL",
       )
-      .orderBy("organization.updatedAt", "ASC")
+      .andWhere(
+        "(organization.razorpaySubscriptionId IS NOT NULL OR organization.pendingRazorpaySubscriptionId NOT LIKE 'creating:%')",
+      )
+      .orderBy(
+        "organization.subscriptionReconciliationFailedAt",
+        "ASC",
+        "NULLS LAST",
+      )
+      .addOrderBy("organization.subscriptionReconciledAt", "ASC", "NULLS FIRST")
+      .addOrderBy("organization.id", "ASC")
       .take(100)
       .getMany();
     const discrepancies: Array<{
@@ -5000,9 +6481,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     let failures = 0;
     for (const organization of organizations) {
       const subscriptionId =
-        organization.razorpaySubscriptionId ??
-        organization.pendingRazorpaySubscriptionId;
+        organization.pendingRazorpaySubscriptionId ??
+        organization.razorpaySubscriptionId;
       if (!subscriptionId || subscriptionId.startsWith("creating:")) continue;
+      let reconciliationSucceeded = false;
       try {
         const response = await this.razorpayRequest(
           `/subscriptions/${encodeURIComponent(subscriptionId)}`,
@@ -5015,14 +6497,16 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           ? organization.pendingPlanKey
           : organization.planKey;
         const snapshot = isPaidPlanKey(planKey)
-          ? await this.subscriptionPlanSnapshot(planKey)
+          ? pending || !organization.subscriptionPlanSnapshot
+            ? await this.subscriptionPlanSnapshot(planKey)
+            : organization.subscriptionPlanSnapshot
           : null;
         if (
           provider.id !== subscriptionId ||
           (snapshot && provider.plan_id !== snapshot.razorpayPlanId)
         )
           throw new ServiceUnavailableException(
-            "The provider subscription does not match the stored plan configuration.",
+            "The provider subscription does not match the saved plan entitlement.",
           );
         const providerStatus =
           typeof provider.status === "string" ? provider.status : "unknown";
@@ -5052,7 +6536,8 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             current.razorpaySubscriptionId = subscriptionId;
             current.pendingPlanKey = null;
             current.pendingRazorpaySubscriptionId = null;
-            current.subscriptionPlanSnapshot = snapshot;
+            if (pending || !current.subscriptionPlanSnapshot)
+              current.subscriptionPlanSnapshot = snapshot;
             current.subscriptionStatus = "active";
             current.pastDueStartedAt = null;
             current.subscriptionCurrentPeriodEnd =
@@ -5065,14 +6550,19 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             providerStatus === "cancelled" ||
             providerStatus === "completed"
           ) {
-            current.planKey = "free";
-            current.subscriptionStatus = "free";
-            current.razorpaySubscriptionId = null;
-            current.pendingRazorpaySubscriptionId = null;
-            current.pendingPlanKey = null;
-            current.subscriptionPlanSnapshot = null;
-            current.subscriptionCurrentPeriodEnd = null;
-            current.pastDueStartedAt = null;
+            if (pending) {
+              current.pendingRazorpaySubscriptionId = null;
+              current.pendingPlanKey = null;
+            } else {
+              current.planKey = "free";
+              current.subscriptionStatus = "free";
+              current.razorpaySubscriptionId = null;
+              current.pendingRazorpaySubscriptionId = null;
+              current.pendingPlanKey = null;
+              current.subscriptionPlanSnapshot = null;
+              current.subscriptionCurrentPeriodEnd = null;
+              current.pastDueStartedAt = null;
+            }
           }
           const after = JSON.stringify({
             planKey: current.planKey,
@@ -5104,6 +6594,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             providerStatus,
             changed,
           });
+        reconciliationSucceeded = true;
       } catch (error) {
         failures += 1;
         this.logger.error(
@@ -5111,6 +6602,22 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
             error instanceof Error ? error.message : "unknown error"
           }`,
         );
+      } finally {
+        try {
+          await this.organizations.update(organization.id, {
+            subscriptionReconciledAt: new Date(),
+            subscriptionReconciliationFailedAt: reconciliationSucceeded
+              ? null
+              : new Date(),
+          });
+        } catch (error) {
+          failures += 1;
+          this.logger.error(
+            `Subscription reconciliation cursor update failed for organization ${organization.id}: ${
+              error instanceof Error ? error.message : "unknown error"
+            }`,
+          );
+        }
       }
     }
     return {
@@ -5219,11 +6726,13 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
         ? organization.pendingPlanKey
         : organization.planKey;
       const planSnapshot = isPaidPlanKey(planKey)
-        ? await this.subscriptionPlanSnapshot(planKey)
+        ? pending || !organization.subscriptionPlanSnapshot
+          ? await this.subscriptionPlanSnapshot(planKey)
+          : organization.subscriptionPlanSnapshot
         : null;
       if (planSnapshot && subscription.plan_id !== planSnapshot.razorpayPlanId)
         throw new BadRequestException(
-          "The Razorpay subscription does not match the configured plan.",
+          "The Razorpay subscription does not match the saved plan entitlement.",
         );
       if (body.event === "subscription.charged") {
         const paymentPayload = asJsonObject(eventPayload?.payment);
@@ -5357,23 +6866,43 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
       refund.amount < 1
     )
       throw new BadRequestException("The Razorpay refund event is malformed.");
-    const payments = (await manager.query(
+    const employerPayments = (await manager.query(
       `SELECT amount_paise AS "amountPaise"
        FROM employer_subscription_payments
        WHERE razorpay_payment_id = $1
        FOR UPDATE`,
       [refund.payment_id],
     )) as Array<{ amountPaise: number | string }>;
-    const payment = payments[0];
-    if (!payment) return { received: true, ignored: true };
+    const payment = employerPayments[0];
+    const commercialOrders = payment
+      ? []
+      : ((await manager.query(
+          `SELECT id, organization_id AS "organizationId",
+                  product_key AS "productKey", job_id AS "jobId",
+                  amount_paise AS "amountPaise"
+           FROM employer_commercial_orders
+           WHERE razorpay_payment_id = $1
+           FOR UPDATE`,
+          [refund.payment_id],
+        )) as Array<{
+          id: number;
+          organizationId: number;
+          productKey: string;
+          jobId: number | null;
+          amountPaise: number | string;
+        }>);
+    const commercialOrder = commercialOrders[0];
+    const capturedPayment = payment ?? commercialOrder;
+    if (!capturedPayment) return { received: true, ignored: true };
+    const paymentSource = commercialOrder ? "commercial" : "employer";
     const existingRefunds = (await manager.query(
       `SELECT id, amount_paise AS "amountPaise", status
        FROM payment_refunds
-       WHERE payment_source = 'employer'
-         AND payment_reference = $1
-         AND (provider_refund_id = $2 OR provider_receipt = $3)
+       WHERE payment_source = $1
+         AND payment_reference = $2
+         AND (provider_refund_id = $3 OR provider_receipt = $4)
        FOR UPDATE`,
-      [refund.payment_id, refund.id, refund.receipt ?? null],
+      [paymentSource, refund.payment_id, refund.id, refund.receipt ?? null],
     )) as Array<{ id: number; amountPaise: number | string; status: string }>;
     const existingRefund = existingRefunds[0];
     if (existingRefund && Number(existingRefund.amountPaise) !== refund.amount)
@@ -5396,10 +6925,10 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
            payment_source, payment_reference, amount_paise, reason,
            status, provider_refund_id, processed_at
          )
-         VALUES ('employer', $1, $2, 'Razorpay refund', 'processed', $3, now())
+         VALUES ($1, $2, $3, 'Razorpay refund', 'processed', $4, now())
          ON CONFLICT (provider_refund_id) DO NOTHING
          RETURNING id`,
-        [refund.payment_id, refund.amount, refund.id],
+        [paymentSource, refund.payment_id, refund.amount, refund.id],
       )) as Array<{ id: number }>;
       if (!inserted.length) return { received: true, duplicate: true };
       await this.auditService.record(
@@ -5409,7 +6938,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           targetType: "payment_refund",
           targetId: refund.id,
           details: {
-            paymentSource: "employer",
+            paymentSource,
             paymentReference: refund.payment_id,
             amountPaise: refund.amount,
           },
@@ -5425,7 +6954,7 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
           targetType: "payment_refund",
           targetId: existingRefund.id,
           details: {
-            paymentSource: "employer",
+            paymentSource,
             paymentReference: refund.payment_id,
             providerRefundId: refund.id,
             amountPaise: refund.amount,
@@ -5437,19 +6966,169 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     const totals = (await manager.query(
       `SELECT COALESCE(SUM(amount_paise), 0)::bigint AS refunded
        FROM payment_refunds
-       WHERE payment_source = 'employer'
-         AND payment_reference = $1
+       WHERE payment_source = $1
+         AND payment_reference = $2
          AND status = 'processed'`,
-      [refund.payment_id],
+      [paymentSource, refund.payment_id],
     )) as Array<{ refunded: number | string }>;
     const refunded = Number(totals[0]?.refunded ?? 0);
-    const capturedAmount = Number(payment.amountPaise);
+    const capturedAmount = Number(capturedPayment.amountPaise);
     if (refunded > capturedAmount)
       throw new BadRequestException(
         "The Razorpay refunds exceed the captured employer payment.",
       );
     const fullyRefunded = refunded === capturedAmount;
-    return { received: true, refundedPaise: refunded, fullyRefunded };
+    if (commercialOrder && fullyRefunded) {
+      await this.revokeCommercialEntitlement(
+        manager,
+        commercialOrder,
+        refund.id,
+      );
+    }
+    return {
+      received: true,
+      refundedPaise: refunded,
+      fullyRefunded,
+    };
+  }
+
+  private async revokeCommercialEntitlement(
+    manager: EntityManager,
+    order: {
+      id: number;
+      organizationId: number;
+      productKey: string;
+      jobId: number | null;
+      amountPaise: number | string;
+    },
+    providerRefundId: string,
+  ): Promise<void> {
+    const cancellationReason = "Commercial order fully refunded.";
+    if (order.productKey === "job-posting" && order.jobId) {
+      const jobs = manager.getRepository(Job);
+      const job = await jobs.findOne({
+        where: { id: order.jobId, organizationId: order.organizationId },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (job?.paidPostingOrderId === order.id) {
+        job.isActive = false;
+        job.paidPostingOrderId = null;
+        const saved = await jobs.save(job);
+        await this.jobsService.syncSearchIndex(saved, manager);
+      }
+    } else if (order.productKey.startsWith("featured-")) {
+      const placements = manager.getRepository(FeaturedJobPlacement);
+      const activePlacements = await placements.find({
+        where: {
+          commercialOrderId: order.id,
+          status: In(["scheduled", "active"]),
+        },
+        lock: { mode: "pessimistic_write" },
+      });
+      for (const placement of activePlacements) {
+        placement.status = "cancelled";
+        placement.cancellationReason = cancellationReason;
+        await placements.save(placement);
+        await this.auditService.record(
+          {
+            actorUserId: null,
+            action: "payment.commercial_entitlement_revoked",
+            targetType: "featured_job_placement",
+            targetId: placement.id,
+            details: { commercialOrderId: order.id, providerRefundId },
+          },
+          manager,
+        );
+      }
+      if (activePlacements.length) {
+        const job = await manager.getRepository(Job).findOneBy({
+          id: activePlacements[0].jobId,
+        });
+        if (job) await this.jobsService.syncSearchIndex(job, manager);
+      }
+    }
+    await this.auditService.record(
+      {
+        actorUserId: null,
+        action: "payment.commercial_entitlement_revoked",
+        targetType: "employer_commercial_order",
+        targetId: order.id,
+        details: {
+          productKey: order.productKey,
+          jobId: order.jobId,
+          providerRefundId,
+        },
+      },
+      manager,
+    );
+  }
+
+  private async cancelFeaturedPlacements(
+    manager: EntityManager,
+    job: Job,
+    actorUserId: number,
+    reason: string,
+    endsBy?: Date | null,
+  ): Promise<number> {
+    const placements = await manager
+      .getRepository(FeaturedJobPlacement)
+      .find({
+        where: { jobId: job.id, status: In(["scheduled", "active"]) },
+        lock: { mode: "pessimistic_write" },
+      });
+    const affected = placements.filter(
+      (placement) => !endsBy || placement.endsAt > endsBy,
+    );
+    for (const placement of affected) {
+      placement.status = "cancelled";
+      placement.cancellationReason = reason;
+      const saved = await manager
+        .getRepository(FeaturedJobPlacement)
+        .save(placement);
+      await this.auditService.record(
+        {
+          actorUserId,
+          action: "employer.featured_job_placement_cancelled",
+          targetType: "featured_job_placement",
+          targetId: saved.id,
+          details: {
+            jobId: job.id,
+            organizationId: job.organizationId,
+            reason,
+          },
+        },
+        manager,
+      );
+    }
+    return affected.length;
+  }
+
+  private async lockOrganizationForMember(
+    manager: EntityManager,
+    userId: number,
+    organizationId: number,
+    roles: OrganizationMemberRole[],
+  ) {
+    const organization = await manager
+      .getRepository(EmployerOrganization)
+      .findOne({
+        where: { id: organizationId },
+        lock: { mode: "pessimistic_write" },
+      });
+    if (!organization)
+      throw new NotFoundException("Company workspace was not found.");
+    const membership = await manager
+      .getRepository(EmployerOrganizationMember)
+      .findOne({
+        where: { userId, organizationId, status: "active" },
+        lock: { mode: "pessimistic_write" },
+      });
+    if (!membership)
+      throw new ForbiddenException(
+        "You do not have active access to this company.",
+      );
+    this.requireRole(membership, roles);
+    return { organization, membership };
   }
 
   private async getContext(
@@ -5559,10 +7238,18 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     jobs: Repository<Job> = this.jobs,
   ) {
     const limits = await this.limitsFor(organization);
-    const activeJobs = await jobs.countBy({
-      organizationId: organization.id,
-      isActive: true,
-    });
+    const activeJobs = await jobs
+      .createQueryBuilder("job")
+      .where("job.organizationId = :organizationId", {
+        organizationId: organization.id,
+      })
+      .andWhere("job.isActive = true")
+      .andWhere("job.paidPostingOrderId IS NULL")
+      .andWhere(
+        "(job.applicationDeadline IS NULL OR job.applicationDeadline >= :today)",
+        { today: currentJobDeadlineDate() },
+      )
+      .getCount();
     if (activeJobs >= limits.activeJobs)
       throw new ForbiddenException(
         `Your ${organization.planKey} plan allows ${limits.activeJobs} active job(s). Close a job or upgrade your plan to publish another.`,
@@ -5575,16 +7262,50 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     manager?: EntityManager,
   ) {
     const limit = (await this.limitsFor(organization)).activeJobs;
-    const activeJobs = await jobs.find({
-      where: { organizationId: organization.id, isActive: true },
-      order: { createdAt: "DESC", id: "DESC" },
-    });
+    const activeJobs = await jobs
+      .createQueryBuilder("job")
+      .where("job.organizationId = :organizationId", {
+        organizationId: organization.id,
+      })
+      .andWhere("job.isActive = true")
+      .andWhere("job.paidPostingOrderId IS NULL")
+      .andWhere(
+        "(job.applicationDeadline IS NULL OR job.applicationDeadline >= :today)",
+        { today: currentJobDeadlineDate() },
+      )
+      .orderBy("job.createdAt", "DESC")
+      .addOrderBy("job.id", "DESC")
+      .getMany();
     const excessJobs = activeJobs.slice(limit);
     if (excessJobs.length) {
       for (const job of excessJobs) job.isActive = false;
       await jobs.save(excessJobs);
+      const transactionManager = manager ?? jobs.manager;
       for (const job of excessJobs) {
         await this.jobsService.syncSearchIndex(job, manager);
+        await this.jobsService.recordJobRevision(
+          transactionManager,
+          job,
+          null,
+          "plan_limit_closed",
+        );
+        await this.auditService.record(
+          {
+            actorUserId: null,
+            action: "job.closed_by_plan_limit",
+            targetType: "job",
+            targetId: job.id,
+            details: { organizationId: organization.id },
+          },
+          transactionManager,
+        );
+        await this.jobsService.notifyJobStakeholders(
+          transactionManager,
+          job,
+          "job_plan_capacity_reduced",
+          "Job closed after plan capacity changed",
+          `${job.title} was closed because the company plan no longer has enough active-job capacity.`,
+        );
       }
     }
   }
@@ -5710,9 +7431,13 @@ export class EmployersService implements OnModuleInit, OnModuleDestroy {
     title: string,
     message: string,
     link: string | null,
+    manager?: EntityManager,
   ) {
-    await this.notifications.save(
-      this.notifications.create({
+    const repository = manager
+      ? manager.getRepository(UserNotification)
+      : this.notifications;
+    await repository.save(
+      repository.create({
         userId,
         type,
         title,

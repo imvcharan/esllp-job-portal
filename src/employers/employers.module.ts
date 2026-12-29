@@ -11,11 +11,15 @@ import { Job } from "../jobs/job.entity";
 import { User } from "../users/user.entity";
 import { EmployerApplicationNote } from "./employer-application-note.entity";
 import { EmployerApplicationTag } from "./employer-application-tag.entity";
+import { EmployerApplicationTagCatalog } from "./employer-application-tag-catalog.entity";
+import { EmployerJobImportBatch } from "./employer-job-import.entity";
 import { EmployerInterview } from "./employer-interview.entity";
 import { EmployerInterviewFeedback } from "./employer-interview-feedback.entity";
 import { EmployerInterviewParticipant } from "./employer-interview-participant.entity";
 import { EmployerOrganizationMember } from "./organization-member.entity";
 import { EmployerOrganization } from "./organization.entity";
+import { EmployerCompanyVerificationRequest } from "./company-verification-request.entity";
+import { EmployerCompanyVerificationDocument } from "./company-verification-document.entity";
 import { RazorpayWebhookEvent } from "./razorpay-webhook-event.entity";
 import { UserNotification } from "./user-notification.entity";
 import { EmployersController } from "./employers.controller";
@@ -33,6 +37,7 @@ import {
 } from "./public-company-pages.controller";
 import { EmployerApplicationScorecard } from "./employer-application-scorecard.entity";
 import { CandidateApplicationDocument } from "../users/candidate-application-document.entity";
+import { CandidateResumeVersion } from "../users/candidate-resume-version.entity";
 import { PlatformConfigurationModule } from "../platform-config/platform-configuration.module";
 import { InterviewReminderService } from "./interview-reminder.service";
 import { FeaturedJobPlacement } from "./featured-job-placement.entity";
@@ -52,8 +57,12 @@ import { AdminEmployerCommercialController } from "./admin-employer-commercial.c
     TypeOrmModule.forFeature([
       EmployerOrganization,
       EmployerOrganizationMember,
+      EmployerCompanyVerificationRequest,
+      EmployerCompanyVerificationDocument,
       EmployerApplicationNote,
       EmployerApplicationTag,
+      EmployerApplicationTagCatalog,
+      EmployerJobImportBatch,
       EmployerInterview,
       EmployerInterviewFeedback,
       EmployerInterviewParticipant,
@@ -69,6 +78,7 @@ import { AdminEmployerCommercialController } from "./admin-employer-commercial.c
       EmployerSavedSearch,
       EmployerApplicationScorecard,
       CandidateApplicationDocument,
+      CandidateResumeVersion,
       FeaturedJobPlacement,
       EmployerCandidateMatchReview,
       EmployerCommercialOrder,

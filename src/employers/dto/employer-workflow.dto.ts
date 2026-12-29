@@ -227,6 +227,12 @@ export class EmployerInterviewFeedbackDto {
   @IsString()
   @MaxLength(5000)
   notes?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  revision?: number;
 }
 
 export class CreateEmployerOfferDto {

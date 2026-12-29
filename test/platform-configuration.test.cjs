@@ -338,6 +338,15 @@ test("employer job publication follows the configured moderation gate", async ()
     };
     const organization = { id: 21 };
     const alertEnqueues = [];
+    const auditRecords = [];
+    const transactionManager = {
+      getRepository: (entity) => {
+        if (entity === EmployerOrganization)
+          return { findOne: async () => organization };
+        if (entity === Job) return jobsRepository;
+        throw new Error("Unexpected repository");
+      },
+    };
     const service = Object.create(EmployersService.prototype);
     Object.assign(service, {
       platformConfiguration: {
@@ -350,28 +359,30 @@ test("employer job publication follows the configured moderation gate", async ()
       requireRole: () => undefined,
       dataSource: {
         transaction: (callback) =>
-          callback({
-            getRepository: (entity) => {
-              if (entity === EmployerOrganization)
-                return { findOne: async () => organization };
-              if (entity === Job) return jobsRepository;
-              throw new Error("Unexpected repository");
-            },
-          }),
+          callback(transactionManager),
       },
       assertJobQuota: async () => undefined,
       jobsService: {
         syncSearchIndex: async () => undefined,
+        recordJobRevision: async () => undefined,
         enqueueJobAlertGeneration: async (...args) => alertEnqueues.push(args),
-        processJobAlert: async () => ({ queued: 0, failed: 0 }),
+        processJobAlertAfterPublication: async () => ({
+          queued: 0,
+          failed: 0,
+        }),
       },
-      auditService: { record: async () => undefined },
+      auditService: {
+        record: async (entry, manager) =>
+          auditRecords.push({ entry, manager }),
+      },
     });
 
     return {
       result: await service.publishJob({ id: 7 }, job.id),
       job,
       alertEnqueues,
+      auditRecords,
+      transactionManager,
     };
   }
 
@@ -379,10 +390,45 @@ test("employer job publication follows the configured moderation gate", async ()
   assert.equal(gated.job.isActive, false);
   assert.equal(gated.job.moderationStatus, "pending_review");
   assert.equal(gated.result.reviewRequired, true);
+  assert.equal(gated.auditRecords[0].entry.action, "employer.job_submitted_for_review");
+  assert.equal(gated.auditRecords[0].manager, gated.transactionManager);
 
   const automatic = await publish(false);
   assert.equal(automatic.job.isActive, true);
   assert.equal(automatic.job.moderationStatus, "approved");
+  assert.ok(automatic.job.publishedAt instanceof Date);
   assert.deepEqual(automatic.result.alertResult, { queued: 0, failed: 0 });
   assert.equal(automatic.alertEnqueues.length, 1);
+  assert.equal(automatic.alertEnqueues[0][2], true);
+  assert.equal(automatic.auditRecords[0].entry.action, "employer.job_published");
+  assert.equal(automatic.auditRecords[0].manager, automatic.transactionManager);
+});
+
+test("repeating a publish request is reported as an existing publication", async () => {
+  const job = {
+    id: 43,
+    isActive: true,
+    moderationStatus: "approved",
+  };
+  const organization = { id: 21 };
+  const service = Object.create(EmployersService.prototype);
+  Object.assign(service, {
+    platformConfiguration: { get: async () => ({ jobApprovalRequired: true }) },
+    getContext: async () => ({ organization, membership: {} }),
+    requireRole: () => undefined,
+    dataSource: {
+      transaction: (callback) =>
+        callback({
+          getRepository: (entity) =>
+            entity === EmployerOrganization
+              ? { findOne: async () => organization }
+              : { findOne: async () => job },
+        }),
+    },
+  });
+
+  const result = await service.publishJob({ id: 7 }, job.id);
+
+  assert.equal(result.alreadyPublished, true);
+  assert.deepEqual(result.alertResult, { queued: 0, failed: 0 });
 });

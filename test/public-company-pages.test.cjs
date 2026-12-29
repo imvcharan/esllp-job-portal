@@ -39,6 +39,12 @@ const createResponse = (onSend) => ({
   set() {
     return this;
   },
+  status() {
+    return this;
+  },
+  end() {
+    return onSend(null);
+  },
   send(value) {
     return onSend(value);
   },
@@ -77,7 +83,11 @@ test("unapproved companies and companies without current jobs are not publicly r
     createDirectory({ findBySlug: async () => null }),
   );
   await assert.rejects(
-    controller.bySlug("not-approved", 1, createResponse(() => {})),
+    controller.bySlug(
+      "not-approved",
+      1,
+      createResponse(() => {}),
+    ),
     NotFoundException,
   );
 });
@@ -134,6 +144,122 @@ test("public company API applies the page and limit parameters", async () => {
   await api.list(2, 6);
   assert.deepEqual(received, { page: 2, limit: 6 });
   assert.throws(() => api.list(1, 0), /positive integers/);
+});
+
+test("company registration match hints only return public-directory matches", async () => {
+  let received;
+  const api = new PublicCompaniesApiController(
+    createDirectory({
+      potentialMatches: async (name, website) => {
+        received = { name, website };
+        return {
+          items: [{ id: 12, slug: "example-company", name: "Example Company" }],
+        };
+      },
+    }),
+  );
+
+  const matches = await api.matches("Example Company", "https://example.com");
+
+  assert.deepEqual(received, {
+    name: "Example Company",
+    website: "https://example.com",
+  });
+  assert.equal(matches.items[0].slug, "example-company");
+});
+
+test("public company logos are served only after a clean scan", async () => {
+  let receivedImage;
+  const api = new PublicCompaniesApiController(
+    createDirectory({
+      findById: async () => ({
+        ...company,
+        logoStoragePath: "7/company_logo/logo.webp",
+      }),
+    }),
+    {
+      scanStatus: async () => "clean",
+      downloadForScan: async () => Buffer.from("logo-bytes"),
+    },
+  );
+
+  await api.logo(
+    12,
+    { get: () => undefined },
+    createResponse((value) => {
+      receivedImage = value;
+    }),
+  );
+  assert.equal(receivedImage.toString(), "logo-bytes");
+
+  const uncleanApi = new PublicCompaniesApiController(
+    createDirectory({
+      findById: async () => ({
+        ...company,
+        logoStoragePath: "7/company_logo/logo.webp",
+      }),
+    }),
+    {
+      scanStatus: async () => "pending",
+      downloadForScan: async () => {
+        throw new Error("A pending logo must not be downloaded.");
+      },
+    },
+  );
+  await assert.rejects(
+    uncleanApi.logo(
+      12,
+      { get: () => undefined },
+      createResponse(() => {}),
+    ),
+    ServiceUnavailableException,
+  );
+});
+
+test("public company logos honor ETags without re-downloading unchanged files", async () => {
+  let downloads = 0;
+  let statusCode = 200;
+  let etag;
+  const api = new PublicCompaniesApiController(
+    createDirectory({
+      findById: async () => ({
+        ...company,
+        logoStoragePath: "7/company_logo/logo.webp",
+      }),
+    }),
+    {
+      scanStatus: async () => "clean",
+      downloadForScan: async () => {
+        downloads += 1;
+        return Buffer.from("logo-bytes");
+      },
+    },
+  );
+  const response = {
+    type() {
+      return this;
+    },
+    set(name, value) {
+      if (name === "ETag") etag = value;
+      return this;
+    },
+    status(value) {
+      statusCode = value;
+      return this;
+    },
+    end() {
+      return this;
+    },
+    send() {
+      return this;
+    },
+  };
+
+  await api.logo(12, { get: () => undefined }, response);
+  assert.ok(etag);
+  await api.logo(12, { get: () => etag }, response);
+  assert.equal(statusCode, 304);
+  assert.equal(downloads, 1);
 });
 
 test("company ID URLs permanently redirect to the canonical slug and preserve pagination", async () => {
@@ -237,6 +363,56 @@ test("public directory visibility requires an approved, active, verified owner a
   assert.match(predicates, /owner\.employerApprovalStatus = :approvalStatus/);
   assert.match(predicates, /job\.isActive = true/);
   assert.match(predicates, /job\.applicationDeadline/);
+});
+
+test("public company match lookup normalizes company names and website hosts", async () => {
+  let matchOptions;
+  const query = {
+    innerJoin() {
+      return this;
+    },
+    select() {
+      return this;
+    },
+    addSelect() {
+      return this;
+    },
+    distinct() {
+      return this;
+    },
+    andWhere(predicate, parameters) {
+      matchOptions = { predicate, parameters };
+      return this;
+    },
+    orderBy() {
+      return this;
+    },
+    take(limit) {
+      assert.equal(limit, 5);
+      return this;
+    },
+    getRawMany: async () => [
+      { id: "12", slug: "example-company", name: "Example Company" },
+    ],
+  };
+  const service = new PublicCompanyDirectoryService(
+    { createQueryBuilder: () => query },
+    {},
+  );
+
+  const result = await service.potentialMatches(
+    "Example Company",
+    "https://www.example.com/about",
+  );
+
+  assert.equal(matchOptions.parameters.normalizedName, "examplecompany");
+  assert.equal(matchOptions.parameters.host, "example.com");
+  assert.match(matchOptions.predicate, /organization\.website/);
+  assert.deepEqual(result.items, [
+    { id: 12, slug: "example-company", name: "Example Company" },
+  ]);
+  await service.potentialMatches("東京 株式会社", "");
+  assert.equal(matchOptions.parameters.normalizedName, "東京株式会社");
 });
 
 test("company pages refuse to emit a broken canonical URL without PUBLIC_APP_URL", async () => {

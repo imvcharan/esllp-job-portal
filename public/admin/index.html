@@ -138,6 +138,9 @@
     .stat-note { margin-top: 6px; color: #9aa3af; font-size: 9px; }
     .analytics-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(240px, .9fr); gap: 14px; margin-top: 15px; }
     .panel { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 2px 8px rgba(30, 50, 70, .02); }
+    .job-revision-diff { display: grid; gap: 10px; margin-block: 12px; }
+    .job-revision-diff-row { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .job-revision-diff-row pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 "DM Sans", sans-serif; }
     .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; padding: 17px 18px 0; }
     .panel-head h2 { margin: 0; font: 700 12px "Manrope", sans-serif; letter-spacing: -.02em; }
     .panel-head p { margin: 5px 0 0; color: #98a1ad; font-size: 9px; }
@@ -548,6 +551,13 @@
           <button class="button button-primary auth-submit" id="admin-login-submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
         </form>
       </div>
+      <div class="modal-backdrop" id="job-history-modal" role="dialog" aria-modal="true" aria-labelledby="job-history-title">
+        <section class="modal">
+          <div class="modal-head"><h2 id="job-history-title">Job history</h2><button class="modal-close" type="button" data-close-job-history aria-label="Close dialog">×</button></div>
+          <div id="job-history-content" aria-live="polite"></div>
+          <div class="modal-actions"><button class="button modal-cancel" type="button" data-close-job-history>Close</button></div>
+        </section>
+      </div>
       <div class="auth-footnote"><a href="/#forgot-password">Forgot your password?</a><br>First-time superadmin setup is separate and available only once. Use the one-time <a href="/setup-superadmin/">superadmin setup page</a>. Admin data loads only after an authorized sign-in.</div>
     </section>
   </div>
@@ -653,7 +663,7 @@
           <article class="panel table-panel" style="margin-top:15px">
             <div class="panel-title-row"><h2>All listings</h2><button class="button" type="button" data-export>↓&nbsp; Export CSV</button></div>
             <div class="table-toolbar"><input class="table-search page-filter" type="search" placeholder="⌕  Search jobs…" aria-label="Search jobs"><select class="select" id="jobs-status-filter"><option value="all">All statuses</option><option value="active">Active</option><option value="expired">Expired</option><option value="draft">Draft</option><option value="pending_review">Pending review</option><option value="rejected">Rejected</option><option value="paused">Paused</option><option value="closed">Closed</option></select><input class="table-search" id="jobs-company-filter" type="search" placeholder="Company" aria-label="Filter by company"></div>
-            <div class="table-wrap"><table class="jobs-table"><thead><tr><th>Job title</th><th>Company</th><th>Location</th><th>Salary</th><th>Openings</th><th>Deadline</th><th>Applications</th><th>Status</th><th>Posted</th><th>Actions</th></tr></thead><tbody class="filterable" id="jobs-table-body"></tbody></table></div>
+            <div class="table-wrap"><table class="jobs-table"><thead><tr><th>Job title</th><th>Company</th><th>Location</th><th>Salary</th><th>Openings</th><th>Deadline</th><th>Applications</th><th>Status</th><th>Published</th><th>Actions</th></tr></thead><tbody class="filterable" id="jobs-table-body"></tbody></table></div>
             <p class="operation-feedback" id="jobs-action-feedback" role="status" aria-live="polite" hidden></p>
             <div class="table-toolbar"><span id="jobs-page-summary">Loading jobs…</span><button class="button" id="jobs-prev" type="button">← Previous</button><button class="button" id="jobs-next" type="button">Next →</button></div>
           </article>
@@ -1000,7 +1010,7 @@
           <div class="page-heading"><div><div class="page-eyebrow">Employer network</div><h1>Companies</h1><p>Real employer organizations and current hiring activity.</p></div><div class="heading-actions"><button class="button" type="button" data-refresh-companies>↻&nbsp; Refresh</button></div></div>
           <article class="panel table-panel">
             <div class="table-toolbar"><input class="table-search" id="company-search" type="search" placeholder="Search company or industry…" aria-label="Search companies"></div>
-            <div class="table-wrap"><table><thead><tr><th>Company</th><th>Industry</th><th>Company verification</th><th>Plan</th><th>Open jobs</th><th>Team</th><th>Joined</th></tr></thead><tbody id="companies-table-body"></tbody></table></div>
+            <div class="table-wrap"><table><thead><tr><th>Company</th><th>Industry</th><th>Company verification</th><th>Plan</th><th>Open jobs</th><th>Team</th><th>Joined</th><th>Ownership</th></tr></thead><tbody id="companies-table-body"></tbody></table></div>
             <div class="table-toolbar"><span id="companies-page-summary">Loading companies…</span><button class="button" id="companies-prev" type="button">← Previous</button><button class="button" id="companies-next" type="button">Next →</button></div>
           </article>
           <article class="panel table-panel" style="margin-top:15px"><div class="panel-title-row"><h2>Company verification requests</h2></div><div class="table-wrap"><table><thead><tr><th>Company</th><th>Website</th><th>Registration and public evidence</th><th>Requested</th><th>Actions</th></tr></thead><tbody id="company-verification-body"></tbody></table></div><div class="table-toolbar"><span id="company-verification-page-summary">Loading requests…</span><button class="button" id="company-verification-prev" type="button">← Previous</button><button class="button" id="company-verification-next" type="button">Next →</button></div><p class="operation-feedback" id="company-verification-feedback" role="status" aria-live="polite" hidden></p></article>
@@ -1260,7 +1270,7 @@
       <div class="form-row"><label for="new-job-salary-currency">Salary currency</label><select id="new-job-salary-currency" name="salaryCurrency"><option value="INR">INR · Indian rupee</option><option value="USD">USD · US dollar</option><option value="GBP">GBP · British pound</option><option value="EUR">EUR · Euro</option><option value="AED">AED · UAE dirham</option><option value="CAD">CAD · Canadian dollar</option><option value="AUD">AUD · Australian dollar</option><option value="SGD">SGD · Singapore dollar</option></select></div>
       <div class="form-row"><label for="new-job-salary-period">Pay period</label><select id="new-job-salary-period" name="salaryPeriod"><option value="year">Per year</option><option value="month">Per month</option><option value="week">Per week</option><option value="day">Per day</option><option value="hour">Per hour</option></select></div>
       <div class="form-row"><label for="new-job-openings">Number of openings</label><input id="new-job-openings" name="numberOfOpenings" type="number" min="1" max="2000000000" step="1" value="1" required></div>
-      <div class="form-row"><label for="new-job-deadline">Application deadline</label><input id="new-job-deadline" name="applicationDeadline" type="date"></div>
+      <div class="form-row"><label for="new-job-deadline">Application deadline <small>(optional; without one, the job stays active until closed)</small></label><input id="new-job-deadline" name="applicationDeadline" type="date"></div>
       <div class="form-row"><label for="new-job-experience">Experience</label><input id="new-job-experience" name="experience" maxlength="80" placeholder="e.g. 3–5 years"></div>
       <div class="form-row"><label for="new-job-skills">Skills</label><input id="new-job-skills" name="skills" maxlength="2000" placeholder="JavaScript, SQL, communication"></div>
       <div class="form-row"><label for="new-job-description">Description</label><textarea id="new-job-description" name="description" maxlength="20000" rows="6" placeholder="Responsibilities, requirements, and benefits"></textarea></div>
@@ -1268,6 +1278,15 @@
       <p class="form-hint" id="employer-options-note">Only the assigned employer can access applicants for this job.</p>
       <p class="form-feedback" id="create-job-feedback" role="alert" aria-live="assertive"></p>
       <div class="modal-actions"><button class="button modal-cancel" type="button">Cancel</button><button class="button button-primary" type="submit">Save as draft</button></div>
+    </form>
+  </div>
+  <div class="modal-backdrop" id="job-moderation-modal" role="dialog" aria-modal="true" aria-labelledby="job-moderation-title" aria-describedby="job-moderation-help">
+    <form class="modal" id="job-moderation-form">
+      <div class="modal-head"><h2 id="job-moderation-title">Review job listing</h2><button class="modal-close" type="button" data-close-job-moderation aria-label="Close dialog">×</button></div>
+      <p id="job-moderation-help">Record a clear reason for this moderation decision. Employers will see this note.</p>
+      <div class="form-row"><label for="job-moderation-reason">Reason</label><textarea id="job-moderation-reason" name="reason" minlength="3" maxlength="1000" required rows="5"></textarea></div>
+      <p class="form-feedback" id="job-moderation-feedback" role="alert" aria-live="assertive"></p>
+      <div class="modal-actions"><button class="button modal-cancel" type="button" data-close-job-moderation>Cancel</button><button class="button button-primary" type="submit">Submit decision</button></div>
     </form>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -1298,6 +1317,11 @@
     const toastElement = document.querySelector("#toast");
     const jobModal = document.querySelector("#job-modal");
     let jobModalOpener = null;
+    const jobModerationModal = document.querySelector("#job-moderation-modal");
+    let jobModerationResolver = null;
+    let jobModerationOpener = null;
+    const jobHistoryModal = document.querySelector("#job-history-modal");
+    let jobHistoryOpener = null;
     const authGate = document.querySelector("#auth-gate");
     const adminApp = document.querySelector("#admin-app");
     const authError = document.querySelector("#auth-error");
@@ -1482,7 +1506,7 @@
         status.textContent = job.expired ? "Expired" : job.isActive ? "Active" : (job.moderationStatus || "Draft").replaceAll("_", " ");
         statusCell.append(status);
         const posted = document.createElement("td");
-        posted.textContent = formatDate(job.createdAt);
+        posted.textContent = job.publishedAt ? formatDate(job.publishedAt) : "—";
         const actions = document.createElement("td");
         actions.className = "row-actions";
         {
@@ -1495,22 +1519,34 @@
               showToast(`Unable to load job options: ${error.message}`, "error"),
             );
           });
+          const historyButton = document.createElement("button");
+          historyButton.className = "button";
+          historyButton.type = "button";
+          historyButton.textContent = "History";
+          historyButton.addEventListener("click", () => {
+            void openJobHistory(job, historyButton);
+          });
           const toggleButton = document.createElement("button");
           toggleButton.className = "button";
           toggleButton.type = "button";
           toggleButton.style.marginLeft = "5px";
-          toggleButton.textContent = job.isActive ? "Pause" : "Approve";
+          toggleButton.textContent = job.isActive
+            ? "Pause"
+            : job.expired
+              ? "Edit deadline first"
+              : "Approve";
+          toggleButton.disabled = !job.isActive && job.expired;
+          if (toggleButton.disabled)
+            toggleButton.title =
+              "Update the application deadline before approving this expired job.";
           toggleButton.addEventListener("click", async () => {
             const nextStatus = job.isActive ? "paused" : "approved";
-            const reason = window.prompt(
-              `Enter the reason for ${nextStatus === "approved" ? "approving" : "pausing"} this listing (required).`,
-              job.moderationNote || "",
+            const reason = await requestJobModerationReason(
+              job,
+              nextStatus,
+              toggleButton,
             );
             if (reason === null) return;
-            if (reason.trim().length < 3) {
-              showToast("Enter a reason of at least three characters.", "error");
-              return;
-            }
             toggleButton.disabled = true;
             setRowFeedback(rowFeedback, "");
             try {
@@ -1519,11 +1555,15 @@
                 body: JSON.stringify({ status: nextStatus, reason: reason.trim() })
               });
               const delivery = updated.notificationDelivery;
-              const alertSummary = delivery
+              const alertSummary = delivery?.processingError
+                ? " Matching job alerts could not be generated; check Background jobs for status."
+                : delivery
                 ? ` ${delivery.queued} matching job alert email(s) queued${delivery.failed ? `; ${delivery.failed} could not be queued (see server logs)` : ""}.`
                 : "";
               const successMessage = nextStatus === "approved"
-                ? `Job approved and published.${alertSummary}`
+                ? updated.requiresPostingPurchase
+                  ? "Job approved. Publishing is on hold until the company has an active-job slot or buys a posting."
+                  : `Job approved and published.${alertSummary}`
                 : "Job paused and removed from public listings.";
               setInlineFeedback("#jobs-action-feedback", successMessage, "success");
               showOperationToast(successMessage);
@@ -1541,12 +1581,12 @@
           rejectButton.type = "button";
           rejectButton.textContent = "Reject";
           rejectButton.addEventListener("click", async () => {
-            const reason = window.prompt("Enter the reason for rejecting this listing (required).");
+            const reason = await requestJobModerationReason(
+              job,
+              "rejected",
+              rejectButton,
+            );
             if (reason === null) return;
-            if (reason.trim().length < 3) {
-              showToast("Enter a reason of at least three characters.", "error");
-              return;
-            }
             rejectButton.disabled = true;
             try {
               await authRequest(`/api/admin/jobs/${job.id}/moderation`, {
@@ -1670,7 +1710,7 @@
               showOperationToast(`Job deleted, but the list could not refresh: ${message}`, "error");
             }
           });
-          actions.append(editButton, toggleButton, rejectButton, ownerButton, archiveButton, deleteButton, rowFeedback);
+          actions.append(editButton, historyButton, toggleButton, rejectButton, ownerButton, archiveButton, deleteButton, rowFeedback);
         }
         row.append(statusCell, posted, actions);
         body.append(row);
@@ -3097,6 +3137,72 @@
           cell.textContent = value;
           row.append(cell);
         });
+        const ownershipCell = document.createElement("td");
+        const ownershipButton = document.createElement("button");
+        ownershipButton.className = "button button-light";
+        ownershipButton.type = "button";
+        ownershipButton.textContent = "Recover ownership";
+        ownershipButton.addEventListener("click", async () => {
+          ownershipButton.disabled = true;
+          try {
+            const candidates = await authRequest(
+              `/api/admin/employers/organizations/${company.id}/ownership-candidates`,
+            );
+            if (!candidates || !Array.isArray(candidates.items)) {
+              throw new Error("The ownership API returned an unexpected response.");
+            }
+            if (!candidates.items.length) {
+              throw new Error("No active, approved team members can receive ownership.");
+            }
+            const choices = candidates.items
+              .map((candidate) =>
+                `${candidate.memberId}: ${candidate.displayName || candidate.email} <${candidate.email}> (${candidate.role.replaceAll("_", " ")})`,
+              )
+              .join("\n");
+            const selectedId = Number(
+              prompt(
+                `Choose the new owner for ${company.name} by member ID:\n${choices}`,
+              ),
+            );
+            const candidate = candidates.items.find(
+              (item) => item.memberId === selectedId,
+            );
+            if (!candidate) return;
+            if (
+              !confirm(
+                `Transfer ${company.name} ownership to ${candidate.email}? The previous owner will become an admin.`,
+              )
+            )
+              return;
+            await authRequest(
+              `/api/admin/employers/organizations/${company.id}/ownership`,
+              {
+                method: "PATCH",
+                body: JSON.stringify({ memberId: candidate.memberId }),
+              },
+            );
+            setInlineFeedback(
+              "#company-verification-feedback",
+              `${company.name} ownership was transferred to ${candidate.email}.`,
+              "success",
+            );
+            await loadAdminCompanies();
+          } catch (error) {
+            const message =
+              error instanceof Error
+                ? error.message
+                : "Unable to recover company ownership.";
+            setInlineFeedback(
+              "#company-verification-feedback",
+              message,
+              "error",
+            );
+          } finally {
+            ownershipButton.disabled = false;
+          }
+        });
+        ownershipCell.append(ownershipButton);
+        row.append(ownershipCell);
         body.append(row);
       });
       const verificationBody = document.querySelector("#company-verification-body");
@@ -3106,7 +3212,13 @@
         const values = [
           company.name,
           company.website || "—",
-          company.verificationDetails || "No details provided.",
+          [
+            `Legal name: ${company.legalName || "Not recorded"}`,
+            `Registration number: ${company.registrationNumber || "Not recorded"}`,
+            `Jurisdiction: ${company.jurisdiction || "Not recorded"}`,
+            `Public evidence: ${company.evidenceUrl || "Not provided"}`,
+            `Additional context: ${company.details || "None"}`,
+          ].join("\n"),
           formatDate(company.verificationRequestedAt),
         ];
         values.forEach((value) => {
@@ -3115,6 +3227,63 @@
           row.append(cell);
         });
         const actions = document.createElement("td");
+        if (typeof company.evidenceUrl === "string") {
+          try {
+            const evidenceUrl = new URL(company.evidenceUrl);
+            if (evidenceUrl.protocol === "https:") {
+              const evidenceLink = document.createElement("a");
+              evidenceLink.className = "button";
+              evidenceLink.href = evidenceUrl.href;
+              evidenceLink.target = "_blank";
+              evidenceLink.rel = "noopener noreferrer";
+              evidenceLink.textContent = "Open public evidence";
+              actions.append(evidenceLink);
+            }
+          } catch {
+            // The URL remains visible as text above, but is not navigable.
+          }
+        }
+        for (const document of company.documents || []) {
+          const documentButton = document.createElement("button");
+          documentButton.className = "button";
+          documentButton.type = "button";
+          documentButton.textContent = `Open ${document.originalName}`;
+          documentButton.addEventListener("click", async () => {
+            const tab = window.open("about:blank", "_blank");
+            if (!tab) {
+              setInlineFeedback(
+                "#company-verification-feedback",
+                "Allow pop-ups to open the private verification document.",
+                "error",
+              );
+              return;
+            }
+            tab.opener = null;
+            documentButton.disabled = true;
+            try {
+              const link = await authRequest(
+                `/api/admin/employers/organizations/${company.id}/verification-documents/${document.id}`,
+              );
+              if (!link || typeof link.url !== "string") {
+                throw new Error("The document API returned an invalid link.");
+              }
+              tab.location.href = link.url;
+            } catch (error) {
+              tab.close();
+              const message = error instanceof Error
+                ? error.message
+                : "Unable to open the verification document.";
+              setInlineFeedback(
+                "#company-verification-feedback",
+                message,
+                "error",
+              );
+            } finally {
+              documentButton.disabled = false;
+            }
+          });
+          actions.append(documentButton);
+        }
         for (const [status, label] of [["verified", "Verify"], ["rejected", "Reject"]]) {
           const button = document.createElement("button");
           button.className = "button";
@@ -7097,10 +7266,193 @@
         globalSearch.focus();
       }
       if (event.key === "Escape") {
+        closeJobModerationDialog(null);
+        closeJobHistoryDialog();
         closeJobModal();
         sidebar.classList.remove("open");
         mobileMenu.setAttribute("aria-expanded", "false");
       }
+    });
+
+    function closeJobModerationDialog(reason) {
+      if (!jobModerationModal.classList.contains("open")) return;
+      jobModerationModal.classList.remove("open");
+      const resolve = jobModerationResolver;
+      jobModerationResolver = null;
+      if (jobModerationOpener?.isConnected) jobModerationOpener.focus();
+      jobModerationOpener = null;
+      resolve?.(reason);
+    }
+
+    function requestJobModerationReason(job, status, opener) {
+      const form = document.querySelector("#job-moderation-form");
+      const reason = form.elements.reason;
+      const feedback = document.querySelector("#job-moderation-feedback");
+      document.querySelector("#job-moderation-title").textContent =
+        `${status === "approved" ? "Approve" : status === "rejected" ? "Reject" : "Pause"} “${job.title}”`;
+      reason.value = "";
+      feedback.textContent = "";
+      form.querySelector('[type="submit"]').textContent =
+        status === "approved" ? "Approve job" : status === "rejected" ? "Reject job" : "Pause job";
+      jobModerationOpener = opener instanceof HTMLElement ? opener : null;
+      jobModerationModal.classList.add("open");
+      reason.focus();
+      return new Promise((resolve) => {
+        jobModerationResolver = resolve;
+        form.dataset.status = status;
+      });
+    }
+
+    document
+      .querySelectorAll("[data-close-job-moderation]")
+      .forEach((button) =>
+        button.addEventListener("click", () => closeJobModerationDialog(null)),
+      );
+    jobModerationModal.addEventListener("click", (event) => {
+      if (event.target === jobModerationModal)
+        closeJobModerationDialog(null);
+    });
+    document
+      .querySelector("#job-moderation-form")
+      .addEventListener("submit", (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        if (!form.reportValidity()) return;
+        const reason = form.elements.reason.value.trim();
+        const feedback = document.querySelector("#job-moderation-feedback");
+        if (reason.length < 3) {
+          feedback.textContent = "Enter a reason of at least three characters.";
+          form.elements.reason.focus();
+          return;
+        }
+        closeJobModerationDialog(reason);
+      });
+
+    function closeJobHistoryDialog() {
+      if (!jobHistoryModal.classList.contains("open")) return;
+      jobHistoryModal.classList.remove("open");
+      if (jobHistoryOpener?.isConnected) jobHistoryOpener.focus();
+      jobHistoryOpener = null;
+    }
+
+    async function openJobHistory(job, opener) {
+      jobHistoryOpener = opener instanceof HTMLElement ? opener : null;
+      document.querySelector("#job-history-title").textContent =
+        `History · ${job.title}`;
+      const content = document.querySelector("#job-history-content");
+      content.textContent = "Loading saved revisions…";
+      jobHistoryModal.classList.add("open");
+      jobHistoryModal.querySelector("[data-close-job-history]").focus();
+      try {
+        const result = await authRequest(
+          `/api/admin/jobs/${encodeURIComponent(job.id)}/revisions`,
+        );
+        content.replaceChildren();
+        if (!result.items.length) {
+          content.textContent = "No saved job revisions are available.";
+          return;
+        }
+        for (let index = 0; index < result.items.length; index += 1) {
+          const revision = result.items[index];
+          const previous = result.items[index + 1]?.snapshot;
+          const article = document.createElement("article");
+          article.className = "panel";
+          const heading = document.createElement("h3");
+          heading.textContent = `Revision ${revision.revisionNumber} · ${revision.action.replaceAll("_", " ")}`;
+          const byline = document.createElement("p");
+          byline.textContent = `${formatDate(revision.createdAt, { dateStyle: "medium", timeStyle: "short" })} · ${revision.actorUserId ? `User #${revision.actorUserId}` : "System"}`;
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = "Compare saved fields";
+          const comparison = document.createElement("div");
+          comparison.className = "job-revision-diff";
+          const changedFields = Object.entries(revision.snapshot || {}).filter(
+            ([key, value]) =>
+              !["schemaVersion", "id", "createdAt", "updatedAt"].includes(
+                key,
+              ) &&
+              (!previous ||
+                JSON.stringify(previous[key]) !== JSON.stringify(value)),
+          );
+          if (!changedFields.length) {
+            comparison.textContent = "No tracked fields changed.";
+          }
+          for (const [key, value] of changedFields) {
+            const field = document.createElement("section");
+            field.className = "job-revision-diff-row";
+            const label = document.createElement("h4");
+            label.textContent = key
+              .replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)
+              .replace(/^./, (letter) => letter.toUpperCase());
+            const beforeLabel = document.createElement("strong");
+            beforeLabel.textContent = "Before";
+            const before = document.createElement("pre");
+            const previousValue = previous ? previous[key] : undefined;
+            before.textContent =
+              previousValue == null
+                ? previous
+                  ? "—"
+                  : "No earlier revision"
+                : typeof previousValue === "string"
+                  ? previousValue
+                  : JSON.stringify(previousValue, null, 2);
+            const afterLabel = document.createElement("strong");
+            afterLabel.textContent = "After";
+            const after = document.createElement("pre");
+            after.textContent =
+              value == null
+                ? "—"
+                : typeof value === "string"
+                  ? value
+                  : JSON.stringify(value, null, 2);
+            field.append(label, beforeLabel, before, afterLabel, after);
+            comparison.append(field);
+          }
+          const relation = document.createElement("p");
+          relation.textContent = previous
+            ? `Compared with revision ${result.items[index + 1].revisionNumber}.`
+            : "Baseline snapshot; earlier history is unavailable.";
+          details.append(summary, relation, comparison);
+          const loadButton = document.createElement("button");
+          loadButton.className = "button";
+          loadButton.type = "button";
+          loadButton.textContent = "Load editable fields into the editor";
+          const loadNote = document.createElement("p");
+          loadNote.textContent =
+            "Only fields supported by the admin form are loaded; application settings and lifecycle status remain unchanged.";
+          loadButton.addEventListener("click", () => {
+            const opener = jobHistoryOpener;
+            closeJobHistoryDialog();
+            openJobModal({ ...job, ...revision.snapshot }, opener)
+              .then(() =>
+                showToast(
+                  "Editable fields loaded. Saving creates a new revision; application settings and lifecycle status are unchanged.",
+                ),
+              )
+              .catch((error) =>
+                showToast(`Unable to load job options: ${error.message}`, "error"),
+              );
+          });
+          article.append(heading, byline, details, loadNote, loadButton);
+          content.append(article);
+        }
+        if (result.total > result.items.length) {
+          const note = document.createElement("p");
+          note.textContent = `Showing the latest ${result.items.length} of ${result.total} revisions.`;
+          content.append(note);
+        }
+      } catch (error) {
+        content.textContent = `Job history could not be loaded: ${error instanceof Error ? error.message : "Unexpected response."}`;
+      }
+    }
+
+    document
+      .querySelectorAll("[data-close-job-history]")
+      .forEach((button) =>
+        button.addEventListener("click", closeJobHistoryDialog),
+      );
+    jobHistoryModal.addEventListener("click", (event) => {
+      if (event.target === jobHistoryModal) closeJobHistoryDialog();
     });
 
     function closeJobModal() {
@@ -7267,8 +7619,8 @@
         await auditAdminExport("jobs", jobs.length);
         downloadCsv(
           "esllp-jobs.csv",
-          ["Job title", "Company", "Location", "Salary", "Openings", "Application deadline", "Applications", "Status", "Posted"],
-          jobs.map((job) => [job.title, job.company, job.location, job.salaryMin == null && job.salaryMax == null ? "Not provided" : `${job.salaryCurrency} ${job.salaryMin ?? ""}${job.salaryMin != null && job.salaryMax != null ? "–" : ""}${job.salaryMax ?? ""} / ${job.salaryPeriod}`, job.numberOfOpenings ?? 1, job.applicationDeadline || "", adminInsights?.applicationsByJob.find((item) => item.jobId === job.id)?.count ?? 0, job.isActive ? "Active" : "Draft", formatDate(job.createdAt)])
+          ["Job title", "Company", "Location", "Salary", "Openings", "Application deadline", "Applications", "Status", "Published"],
+          jobs.map((job) => [job.title, job.company, job.location, job.salaryMin == null && job.salaryMax == null ? "Not provided" : `${job.salaryCurrency} ${job.salaryMin ?? ""}${job.salaryMin != null && job.salaryMax != null ? "–" : ""}${job.salaryMax ?? ""} / ${job.salaryPeriod}`, job.numberOfOpenings ?? 1, job.applicationDeadline || "", adminInsights?.applicationsByJob.find((item) => item.jobId === job.id)?.count ?? 0, job.expired ? "Expired" : job.isActive ? "Active" : (job.moderationStatus || "Draft").replaceAll("_", " "), job.publishedAt ? formatDate(job.publishedAt) : ""])
         );
         showToast(jobs.length ? "Live job export downloaded." : "An empty export was downloaded; no live jobs exist yet.");
       } catch (error) {

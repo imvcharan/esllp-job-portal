@@ -32,7 +32,12 @@ export class CandidateFileStorageService {
 
   newObjectPath(
     userId: number,
-    kind: "photo" | "resume" | "application",
+    kind:
+      | "photo"
+      | "resume"
+      | "application"
+      | "company_logo"
+      | "company_verification",
     extension: string,
   ) {
     return `${userId}/${kind}/${randomUUID()}.${extension}`;
@@ -290,7 +295,12 @@ export class CandidateFileStorageService {
   async markClean(
     path: string,
     ownerUserId: number,
-    kind: "photo" | "resume" | "application",
+    kind:
+      | "photo"
+      | "resume"
+      | "application"
+      | "company_logo"
+      | "company_verification",
     contentType: string,
     manager?: EntityManager,
   ): Promise<void> {

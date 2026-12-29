@@ -1,4 +1,4 @@
-import { IsIn, IsString, MaxLength, MinLength } from "class-validator";
+import { IsIn, IsString, Matches, MaxLength, MinLength } from "class-validator";
 
 export class ModerateJobDto {
   @IsIn(["approved", "rejected", "paused"])
@@ -6,6 +6,7 @@ export class ModerateJobDto {
 
   @IsString()
   @MinLength(3)
+  @Matches(/\S/)
   @MaxLength(1000)
   reason!: string;
 }

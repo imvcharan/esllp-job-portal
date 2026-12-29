@@ -36,9 +36,7 @@ export class PublicCompanyDirectoryService {
       .select("organization.id", "id")
       .distinct(true)
       .getRawOne<{ id: number | string }>();
-    return row
-      ? this.organizations.findOneBy({ id: Number(row.id) })
-      : null;
+    return row ? this.organizations.findOneBy({ id: Number(row.id) }) : null;
   }
 
   async findById(id: number): Promise<EmployerOrganization | null> {
@@ -47,12 +45,13 @@ export class PublicCompanyDirectoryService {
       .select("organization.id", "id")
       .distinct(true)
       .getRawOne<{ id: number | string }>();
-    return row
-      ? this.organizations.findOneBy({ id: Number(row.id) })
-      : null;
+    return row ? this.organizations.findOneBy({ id: Number(row.id) }) : null;
   }
 
-  async list(page = 1, limit = 12): Promise<{
+  async list(
+    page = 1,
+    limit = 12,
+  ): Promise<{
     items: PublicCompany[];
     total: number;
     page: number;
@@ -143,6 +142,59 @@ export class PublicCompanyDirectoryService {
       .take(safeLimit);
     const [items, total] = await query.getManyAndCount();
     return { items, total, page: safePage, limit: safeLimit };
+  }
+
+  async potentialMatches(
+    name: string,
+    website: string,
+  ): Promise<{ items: Pick<PublicCompany, "id" | "slug" | "name">[] }> {
+    const compactName = name
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]/gu, "");
+    const normalizedName =
+      Array.from(compactName).length >= 3 ? compactName : "";
+    let host = "";
+    if (website) {
+      try {
+        host = new URL(website).hostname.toLowerCase().replace(/^www\./, "");
+      } catch {
+        host = "";
+      }
+    }
+    if (!normalizedName && !host) return { items: [] };
+    const query = this.visibleCompaniesQuery()
+      .select("organization.id", "id")
+      .addSelect("organization.slug", "slug")
+      .addSelect("organization.name", "name")
+      .distinct(true)
+      .andWhere(
+        `(
+          (:normalizedName <> '' AND
+            regexp_replace(lower(organization.name), '[^[:alnum:]]', '', 'g') = :normalizedName)
+          OR (:host <> '' AND
+            regexp_replace(
+              lower(split_part(split_part(organization.website, '://', 2), '/', 1)),
+              '^www\\.',
+              ''
+            ) = :host)
+        )`,
+        { normalizedName, host },
+      )
+      .orderBy("organization.name", "ASC")
+      .take(5);
+    const rows = await query.getRawMany<{
+      id: number | string;
+      slug: string;
+      name: string;
+    }>();
+    return {
+      items: rows.map((row) => ({
+        id: Number(row.id),
+        slug: row.slug,
+        name: row.name,
+      })),
+    };
   }
 
   count(): Promise<number> {

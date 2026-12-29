@@ -14,6 +14,7 @@ function createService({ invoice = "inv_123" } = {}) {
   service.requireRole = () => undefined;
   service.dataSource = {
     query: async (sql, parameters) => {
+      if (sql.includes("INSERT INTO payment_invoices")) return [];
       assert.match(sql, /organization_id = \$2/);
       assert.deepEqual(parameters, [8, 21]);
       return invoice ? [{ invoiceId: invoice }] : [];

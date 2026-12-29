@@ -150,6 +150,14 @@ a:hover {
   text-transform: uppercase;
 }
 
+.public-company-logo {
+  display: block;
+  width: 64px;
+  height: 48px;
+  margin-bottom: 12px;
+  object-fit: contain;
+}
+
 .public-badge {
   display: inline-block;
   margin-block: 8px;

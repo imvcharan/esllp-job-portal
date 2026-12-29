@@ -2902,6 +2902,25 @@
       .workspace-notice:empty {
         display: none;
       }
+      .job-revision-diff {
+        display: grid;
+        gap: 10px;
+        margin-block: 12px;
+      }
+      .job-revision-diff-row {
+        min-width: 0;
+        padding: 10px;
+        border: 1px solid #dce9ed;
+        border-radius: 8px;
+        background: #fff;
+      }
+      .job-revision-diff-row pre {
+        max-height: 18rem;
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font: 12px/1.5 "DM Sans", "Segoe UI", sans-serif;
+      }
       .application-list {
         display: grid;
         gap: 12px;

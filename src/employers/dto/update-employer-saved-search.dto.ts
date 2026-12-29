@@ -1,6 +1,8 @@
 import {
   IsBoolean,
   IsOptional,
+  IsObject,
+  IsIn,
   IsString,
   MaxLength,
   MinLength,
@@ -22,4 +24,12 @@ export class UpdateEmployerSavedSearchDto {
   @IsOptional()
   @IsBoolean()
   shareWithTeam?: boolean;
+
+  @IsOptional()
+  @IsObject()
+  filters?: Record<string, string | number | null>;
+
+  @IsOptional()
+  @IsIn(["candidate", "applicant"])
+  viewType?: "candidate" | "applicant";
 }

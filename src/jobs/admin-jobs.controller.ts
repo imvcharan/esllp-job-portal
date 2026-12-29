@@ -55,6 +55,11 @@ export class AdminJobsController {
     return this.jobsService.listFeaturedPlacements();
   }
 
+  @Get(":id/revisions")
+  jobRevisions(@Param("id", ParseIntPipe) id: number) {
+    return this.jobsService.getJobRevisions(id);
+  }
+
   @Post("featured-placements")
   createFeaturedPlacement(
     @Body() dto: CreateFeaturedPlacementDto,

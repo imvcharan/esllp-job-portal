@@ -38,6 +38,7 @@ export const DEFAULT_PLATFORM_CONFIGURATION = {
 const REQUIRED_APPLICATION_STAGES = [
   "submitted",
   "in_review",
+  "shortlisted",
   "interview",
   "rejected",
 ];

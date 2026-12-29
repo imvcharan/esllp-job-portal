@@ -57,6 +57,7 @@ export class AuditService {
       query?: string;
       action?: string;
       targetType?: string;
+      targetId?: string;
       country?: string;
       from?: string;
       to?: string;
@@ -89,6 +90,11 @@ export class AuditService {
     if (filters.targetType) {
       queryBuilder.andWhere("audit.targetType = :targetType", {
         targetType: filters.targetType,
+      });
+    }
+    if (filters.targetId) {
+      queryBuilder.andWhere("audit.targetId = :targetId", {
+        targetId: filters.targetId,
       });
     }
     if (filters.country) {

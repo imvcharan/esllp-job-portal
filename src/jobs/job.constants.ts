@@ -64,3 +64,14 @@ export function currentJobDeadlineDate(): string {
 
   return `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
 }
+
+export function jobDeadlineEndExclusive(
+  deadline: string | null | undefined,
+): Date | null {
+  if (!deadline) return null;
+  const deadlineMidnightUtc = new Date(`${deadline}T00:00:00.000Z`);
+  if (Number.isNaN(deadlineMidnightUtc.getTime()))
+    throw new Error("The stored job application deadline is invalid.");
+  deadlineMidnightUtc.setUTCDate(deadlineMidnightUtc.getUTCDate() + 1);
+  return new Date(deadlineMidnightUtc.getTime() - 330 * 60 * 1000);
+}
